@@ -175,9 +175,12 @@ def cli():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         '--loglevel',
-        type=int,
-        default=30,
-        help='Set logging level',
+        type=str,
+        default="30",
+        help=(
+            'Set logging level, can be string logging level '
+            '(e.g., info, WARNING, etc) or a number (e.g., 20 for INFO).'
+        ),
     )
 
     parser.add_argument(
@@ -188,8 +191,15 @@ def cli():
 
     args = parser.parse_args()
 
-    ROTFILE.setLevel(args.loglevel)
-    STREAM.setLevel(args.loglevel)
+    # Parse loglevel argument
+    loglevel = args.loglevel
+    if loglevel.isdigit():
+        loglevel = int(loglevel)
+    else:
+        loglevel = getattr(logging, loglevel.upper())
+
+    ROTFILE.setLevel(loglevel)
+    STREAM.setLevel(loglevel)
     LOG.addHandler(STREAM)
 
     app = QtWidgets.QApplication(sys.argv)

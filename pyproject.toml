@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "automakemkv"
-version = "3.29.0"
+version = "3.29.2"
 description = "Package for automagically ripping media with MakeMKV"
 readme = "README.md"
 authors = [
@@ -40,6 +40,7 @@ Homepage = "https://github.com/kwodzicki/autoMakeMKV"
 
 [project.scripts]
 autoMakeMKV = "automakemkv.ui.main:cli"
+discdb_to_automakemkv = "automakemkv.thediscdb_utils:cli"
 
 [tool.setuptools.packages.find]
 where = ["src"]

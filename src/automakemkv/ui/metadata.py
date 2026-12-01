@@ -419,7 +419,7 @@ class DiscMetadataEditor(dialogs.MyQDialog):
                 child.makeMKVInfo = streamInfo
                 child.isTitle = False
                 child.info = {}
-                child.setText(0, streamInfo.get('Type' '??Type??'))
+                child.setText(0, streamInfo.get('Type', '??Type??'))
                 child.setText(1, streamInfo.get('Tree Info', '??Tree Info??'))
 
         # Run given method one object in QTreeWidget is clicked

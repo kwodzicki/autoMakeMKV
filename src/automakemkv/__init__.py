@@ -29,6 +29,7 @@ DBDIR = os.path.join(
 
 TRAY_ICON = os.path.join(RESOURCES, "tray_icon.png")
 if sys.platform.startswith('linux'):
+    MAKEMKV_DIR = os.path.join(HOMEDIR, '.MakeMKV')
     APPDIR = os.path.join(
         HOMEDIR,
         'Library',
@@ -39,6 +40,7 @@ if sys.platform.startswith('linux'):
     MKVMERGE = shutil.which('mkvmerge')
     APP_ICON = os.path.join(RESOURCES, "app_icon_linux.png")
 elif sys.platform.startswith('win'):
+    MAKEMKV_DIR = None
     APPDIR = os.path.join(
         HOMEDIR,
         'AppData',
@@ -65,6 +67,7 @@ else:
     raise Exception(
         f"System platform '{sys.platform}' not currently supported"
     )
+    MAKEMKV_DIR = os.path.join(HOMEDIR, 'Library', '.MakeMKV')
 
 LOGDIR = os.path.join(
     APPDIR,

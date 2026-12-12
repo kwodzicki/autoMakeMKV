@@ -5,21 +5,29 @@ Utilities for running MakeMKV
 
 import logging
 import re
+import pathlib
 
+from configparser import ConfigParser
 from threading import Event
 from subprocess import (
     check_output,
     Popen,
     PIPE,
+    DEVNULL,
+    STDOUT,
     TimeoutExpired,
     CalledProcessError,
 )
 
+import requests
+from bs4 import BeautifulSoup as BS
 from PyQt5 import QtCore
 
-from . import MAKEMKVCON
+from . import MAKEMKV_DIR, MAKEMKVCON
 from .mkv_lookup import AP
 
+BETA_URL = 'https://forum.makemkv.com/forum/viewtopic.php?t=1053'
+KEY_CHECKS = ("temporary key", "activation key")
 DEVICE_MSG = 'DRV:'
 SANITIZE = (
     DEVICE_MSG,
@@ -467,3 +475,116 @@ def _dev_to_disc(timeout: float | int = 60.0) -> dict:
         output[dev] = info[0]
 
     return output
+
+
+def registration_key_checker():
+    """
+    Check CLI works and grab beta key if it doesn't
+
+    Meant to be run in a daily thread; checks to see that the key is valid
+    and, if not, will try to pull and apply the latest beta key
+
+    """
+
+    log = logging.getLogger(__name__)
+
+    if _check_reg_key():
+        log.info("Valid key seems to be installed, check pass!")
+        return True
+
+    log.warning(
+        "MakeMKV key is invalid or expired, attempting to grab new key"
+    )
+
+    res = False
+    try:
+        res = _reg_beta_key()
+    except Exception as err:
+        log.exception("Error while modifying key: %s", err)
+
+    if not res:
+        log.error("Failed to set new beta key!")
+    return res
+
+
+def _reg_beta_key():
+    """
+    Function to grab and apply new beta key
+
+    This function attempts to:
+        - Grab the page containing the beta key,
+        - Parse the key text from the page
+        - Apply it using CLI or through direct update to settings file
+
+    """
+
+    log = logging.getLogger(__name__)
+    resp = requests.get(BETA_URL)
+
+    if not resp.ok:
+        raise ValueError("Response from beta key site NOT okay!")
+
+    soup = BS(resp.text, 'html.parser')
+
+    codes = soup.find_all('code')
+    if len(codes) == 0:
+        raise KeyError("Failed to find any <code> blocks in HTML")
+
+    if len(codes) > 1:
+        raise ValueError("Found more than one (1) <code> block in HTML")
+
+    code = codes[0].text
+    with Popen(
+        [MAKEMKVCON, 'reg', code],
+        stdout=PIPE,
+        stderr=STDOUT,
+        text=True,
+    ) as proc:
+        stdout, _ = proc.communicate()
+
+    if "key not found or invalid" in stdout.lower():
+        # We assume are on linux which has known issue; modify settings
+        log.warning("Issues setting key through CLI; modifying settings.conf")
+        if MAKEMKV_DIR is None:
+            raise WindowsError(
+                "We must be on windows; cannot edit registry directly!"
+            )
+
+        found = False
+        key_val = f'app_Key = "{code}"'
+        file = pathlib.Path(MAKEMKV_DIR, 'settings.conf')
+        with file.open(mode='r', newline="") as fid:
+            lines = fid.readlines()
+        with file.open(mode='w', newline="") as fod:
+            for line in lines:
+                if line.startswith('app_Key'):
+                    found = True
+                    content = line.rstrip()
+                    ending = line[len(content):]
+                    line = f'{key_val}{ending}'
+                fod.write(line)
+            if not found:
+                fod.write(key_val)
+
+    return _check_reg_key()
+
+
+def _check_reg_key():
+    """
+    Check if valid key is set
+
+    Run the CLI and check if any of the 'expired' or 'invalid' flags appear
+    """
+
+    with Popen(
+        [MAKEMKVCON, 'info', '--robot'],
+        stdout=PIPE,
+        stderr=STDOUT,
+        text=True,
+    ) as proc:
+        stdout, _ = proc.communicate()
+
+    if any(check in stdout for check in KEY_CHECKS):
+        return False
+
+    return True

@@ -8,6 +8,7 @@ from PyQt5 import QtCore
 from PyQt5 import QtGui
 
 from .. import LOG, STREAM, ROTFILE, NAME, APP_ICON, TRAY_ICON, SETTINGS
+from ..makemkv import registration_key_checker
 from . import metadata
 from . import progress
 from . import dialogs
@@ -39,11 +40,17 @@ class SystemTray(QtWidgets.QSystemTrayIcon):
 
         self.metadata = None
 
+        # Label for program name
         self._label = QtWidgets.QAction(self._name)
         self._label.setEnabled(False)
         self._menu.addAction(self._label)
 
         self._menu.addSeparator()
+
+        # Warning of bad key
+        self._reg_status = QtWidgets.QAction("!! Bad MakeMKV Key !!")
+        self._reg_status.setVisible(False)
+        self._menu.addAction(self._reg_status)
 
         self._settings = QtWidgets.QAction('Settings')
         self._settings.triggered.connect(self.settings_widget)
@@ -69,12 +76,26 @@ class SystemTray(QtWidgets.QSystemTrayIcon):
         )
         self.watchdog.start()
 
+        # Run the key checker, then start a daily timer for it
+        self.registration_key_checker()
+        self._reg_status_timer = QtCore.QTimer()
+        self._reg_status_timer.setInterval(86_400_000)  # Set to one day
+        self._reg_status_timer.timeout.connect(self.registration_key_checker)
+        self._reg_status_timer.start()
+
         # Set up check of output directory exists to run right after event
         # loop starts
         QtCore.QTimer.singleShot(
             0,
             self.settings_load_check,
         )
+
+    def registration_key_checker(self):
+        """Toggle action visiblity based on key status"""
+        if registration_key_checker():
+            self._reg_status.setVisible(False)
+        else:
+            self._reg_status.setVisible(True)
 
     def settings_widget(self, *args, **kwargs):
 

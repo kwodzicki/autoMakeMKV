@@ -1,16 +1,16 @@
 import logging
 
 import argparse
-import os
 import re
 import json
 import zipfile
 import gzip
+from pathlib import Path
 
 
 def thediscdb_to_automakemkv(
-    thediscdb_path: str,
-    automakemkv_path: str | None = None,
+    thediscdb_path: str | Path,
+    automakemkv_path: str | Path | None = None,
     update: bool = False,
 ) -> None:
     """
@@ -22,29 +22,28 @@ def thediscdb_to_automakemkv(
 
     log = logging.getLogger(__name__)
 
+    if isinstance(thediscdb_path, str):
+        thediscdb_path = Path(thediscdb_path)
+    if isinstance(automakemkv_path, str):
+        automakemkv_path = Path(automakemkv_path)
+
     # Generate path to autoMakeMKV database if not input and ensure dir exists
     if automakemkv_path is None:
-        automakemkv_path = os.path.join(
-            os.path.expanduser('~'),
-            '.automakemkvDB',
-        )
-    if not os.path.isdir(automakemkv_path):
-        os.makedirs(automakemkv_path, exist_ok=True)
+        automakemkv_path = Path('~').expanduser() / '.automakemkvDB'
+    if not automakemkv_path.is_dir():
+        automakemkv_path.mkdir(parents=True, exist_ok=True)
 
     # Search for files in The Disc DB and convert each one to autoMakeMKV
     for res in find_match(thediscdb_path):
         if res is None:
             continue
         path, metadata, release, titles, mkvdump = res
-        outbase = os.path.join(
-            automakemkv_path,
-            titles['ContentHash']
-        )
-        metafile = f"{outbase}.json"
-        dumpfile = f"{outbase}.info.gz"
+        outbase = automakemkv_path / titles['ContentHash']
+        metafile = outbase.with_suffix(".json")
+        dumpfile = outbase.with_suffix(".info.gz")
 
         log.info(metafile)
-        if os.path.isfile(metafile) and not update:
+        if metafile.is_file() and not update:
             log.warning(
                 'Metadata file alread exists "%s"; Skipping!',
                 metafile,
@@ -53,9 +52,9 @@ def thediscdb_to_automakemkv(
 
         print('Working on:', path)
         new_meta = convert_metadata(metadata, release, titles)
-        with open(metafile, mode='w') as oid:
+        with metafile.open(mode='w') as oid:
             json.dump(new_meta, oid, indent=4)
-        with open(dumpfile, mode='wb') as oid:
+        with dumpfile.open(mode='wb') as oid:
             oid.write(mkvdump)
 
 
@@ -176,7 +175,17 @@ def parse_title(disc_meta: dict, title: dict) -> dict:
         return converted
 
     item_title = item.get('Title', '')
+    year = re.search(r'\s?\(\d{4}\)\s?', item_title)
+    if year is not None:
+        print(
+            f'The item "{item_title}" looked to have a year '
+            f'"{year.group()}". It was removed.'
+        )
+        item_title = [item_title[:year.start()], item_title[year.end():]]
+        item_title = ' '.join([item for item in item_title if item])
+
     mm = re.search(r'\(([^\)]*)\)', item_title)  # Search for edition info
+
     # If here, then has to be a movie; update some more data
     if ttype in ('DeletedScene', 'Trailer', 'Extra'):
         converted['extraTitle'] = item_title
@@ -208,7 +217,7 @@ def parse_title(disc_meta: dict, title: dict) -> dict:
     return converted
 
 
-def find_match(base: str, content_hash: str | None = None) -> tuple | None:
+def find_match(base: Path, content_hash: str | None = None) -> tuple | None:
     """
     Find disc metadata files in The Disc DB
 
@@ -241,22 +250,43 @@ def find_match(base: str, content_hash: str | None = None) -> tuple | None:
 
     """
 
-    if os.path.isdir(base):
-        for root, dirs, items in os.walk(base):
+    if base.is_dir():
+        for root, dirs, items in base.walk():
+            found = False
             for item in items:
-                yield item_checker(open, root, item, content_hash)
-    elif os.path.isfile(base) and base.endswith('.zip'):
+                res = item_checker(open, root, item, content_hash)
+                if res is None:
+                    continue
+                found = True
+                yield res
+            if not found:
+                yield None
+
+    elif base.is_file() and base.suffix == '.zip':
         with zipfile.ZipFile(base) as zipid:
-            for path in zipid.namelist():
-                root, item = os.path.split(path)
-                yield item_checker(zipid.open, root, item, content_hash)
+            for path in map(Path, zipid.namelist()):
+                yield item_checker(
+                    zipid.open,
+                    path.parent,
+                    path.name,
+                    content_hash,
+                )
+                # res = item_checker(
+                #     zipid.open,
+                #     path.parent,
+                #     path.name,
+                #     content_hash,
+                # )
+                # if res is None:
+                #     continue
+                # yield res
     else:
         raise ValueError(f"Could not determine database type: {base}")
 
 
 def item_checker(
     opener,
-    root: str,
+    root: Path,
     item: str,
     content_hash: str | None = None,
 ):
@@ -265,9 +295,9 @@ def item_checker(
     if not item.startswith('disc') or not item.endswith('.json'):
         return None
 
-    path = os.path.join(root, item)
+    path = root / item
     try:
-        with opener(path, mode='r') as iid:
+        with opener(str(path), mode='r') as iid:
             titles = json.load(iid)
     except Exception as err:
         log.error('Error parsing file "%s": %s', path, err)
@@ -285,13 +315,22 @@ def item_checker(
         return None
 
     # If here, then found a match
-    release = os.path.join(root, 'release.json')
-    metadata = os.path.join(
-        os.path.dirname(root),
-        'metadata.json',
-    )
-    mkvdump = os.path.splitext(path)[0] + '.txt'
+    release = root / 'release.json'
+    metadata = root.parent / 'metadata.json'
+    mkvdump = path.with_suffix('.txt')
 
+    release = _file_loader(opener, release)
+    metadata = _file_loader(opener, metadata)
+    mkvdump = _file_loader(opener, mkvdump)
+
+    release = {} if release is None else json.loads(release)
+    metadata = {} if metadata is None else json.loads(metadata)
+    mkvdump = b'' if mkvdump is None else gzip.compress(mkvdump)
+    return path, metadata, release, titles, mkvdump
+
+    release = json.loads(_file_loader(release))
+    metadata = json.loads(_file_loader(metadata))
+    mkvdump = gzip
     with opener(release, mode='r') as iid:
         release = json.load(iid)
     with opener(metadata, mode='r') as iid:
@@ -301,6 +340,20 @@ def item_checker(
 
     return path, metadata, release, titles, mkvdump
     if isinstance(content_hash, str):
+        return None
+
+
+def _file_loader(opener, path: Path):
+    """
+    Load file data using opener; returns None on failure
+
+    """
+
+    try:
+        with opener(str(path), mode='r') as iid:
+            return iid.read()
+    except Exception as err:
+        print(path, err)
         return None
 
 

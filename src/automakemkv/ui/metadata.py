@@ -377,7 +377,10 @@ class DiscMetadataEditor(dialogs.MyQDialog):
             )
 
         if info is not None:
-            self.hashid = info.get('hashID', self.hashid)
+            self.hashid = info.get(
+                'hashID',
+                info.get('thediscdb', self.hashid),
+            )
             self.discMetadata.setInfo(info)
             infoTitles = info['titles']
 

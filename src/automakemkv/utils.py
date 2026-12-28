@@ -16,10 +16,10 @@ def get_discid(discDev: Path, root: Path = UUID_ROOT, **kwargs) -> str | None:
     Find disc UUID
 
     Argumnets:
-        discDev (str): Full /dev path of disc
+        discDev (Path): Full /dev path of disc
 
     Keyword arguments:
-        root (str): Root path the /dev/disc-by-uuid to determine the UUID of
+        root (Path): Root path the /dev/disc-by-uuid to determine the UUID of
             the discDvev
         kwargs: Others ignored
 
@@ -32,8 +32,7 @@ def get_discid(discDev: Path, root: Path = UUID_ROOT, **kwargs) -> str | None:
         return
 
     for path in root.iterdir():
-        src = Path.readlink(path).resolve()
-        if src == discDev:
+        if path.resolve() == discDev:
             return path.name
 
     return

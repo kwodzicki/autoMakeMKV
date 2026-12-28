@@ -151,7 +151,7 @@ class MakeMKVThread(QtCore.QThread):
 
         # If here, try to look up disc number from dev
         lookup = _dev_to_disc()
-        dev = source[1]
+        dev = str(source[1])  # Keys are text from makemkvcon output
         if dev not in lookup:
             self.log.critical(
                 "%s - Failed to find dev in disc list from makemkvcon",

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from PyQt5 import QtWidgets
 from PyQt5 import QtCore
 
@@ -36,7 +38,7 @@ class MissingDirDialog(QtWidgets.QDialog):
 
 
 class BackupExists(QtWidgets.QDialog):
-    def __init__(self, output: str, name: str = NAME):
+    def __init__(self, output: Path, name: str = NAME):
         super().__init__()
 
         self._name = name
@@ -72,7 +74,7 @@ class BackupExists(QtWidgets.QDialog):
         message = (
             "It looks like there may already be a backup image at:",
             LINESEP,
-            output,
+            str(output),
             LINESEP,
             "Would you like to try to extract titles from it (Use Existing)",
             "or would you like to create a fresh backup (Create New Backup)?",

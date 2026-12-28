@@ -104,12 +104,6 @@ class DiscHandler(QtCore.QObject):
         # To handle windows mount points, use drive split. Will be
         # empty on linux/mac. Append monotonic time to directory to
         # help ensure not collisions
-        # drive, tail = os.path.splitdrive(dev)
-        # if drive == '':
-        #     tmppath = os.path.basename(dev)
-        # else:
-        #     tmppath = drive.rstrip(":") + "_drive"
-
         if self.dev.drive == '':
             tmppath = self.dev.name
         else:
@@ -846,7 +840,6 @@ class RipTitle(makemkv.MakeMKVRip):
         # Rename the file
         files[0].rename(self.fname)
         # kwargs_file =
-        print(self.info['titles'][self.title])
 
         return True
 
@@ -898,7 +891,7 @@ class RipDisc(makemkv.MakeMKVRip):
         except Exception as err:
             self.log.exception(
                 "%s - Failed to rip title: %s",
-                self.source[1],
+                self.dev,
                 err,
             )
             self.FAILURE.emit(self.output)
@@ -1234,7 +1227,7 @@ class ExtractFromBluRay(QtCore.QThread):
         cmd = [MKVMERGE, '-o', str(outtmp)]
         if lang is not None:
             cmd.extend(lang_opts)
-        cmd.append(title_src)
+        cmd.append(str(title_src))
 
         self.log.debug("%s - Running command: %s", self.src, cmd)
         self.proc = subprocess.Popen(
@@ -1347,7 +1340,6 @@ class ExtractFromBluRay(QtCore.QThread):
             raise FileNotFoundError(f"{path1} does not exist")
 
         if not path2.exists():
-            # path2 = os.path.dirname(os.path.abspath(path2) or ".")
-            path2 = (path2.resolve() or ".").parent
+            path2 = path2.resolve().parent
 
         return path1.stat().st_dev == path2.stat().st_dev

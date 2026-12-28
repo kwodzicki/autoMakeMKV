@@ -164,7 +164,7 @@ def windows_vendor_model(path: Path) -> tuple[str, str]:
 
     c = wmi.WMI()
     for cd in c.Win32_CDROMDrive():
-        if cd.Drive != path:
+        if cd.Drive != str(path):
             continue
         return cd.Name, ''
 

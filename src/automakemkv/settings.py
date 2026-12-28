@@ -327,13 +327,7 @@ def is_remote_path_linux(path: Path) -> bool:
     # 3. Check if under GVFS mount
     uid = os.getuid()
     gvfs_path = Path(f"/run/user/{uid}/gvfs")
-    try:
-        if is_subpath(gvfs_path.parents, path):
-            return True
-    except Exception:
-        pass
-
-    return False
+    return path.is_relative_to(gvfs_path)
 
 
 def check_mounts_file(mounts_file: str, path: Path) -> bool:
@@ -342,7 +336,7 @@ def check_mounts_file(mounts_file: str, path: Path) -> bool:
 
     Arguments:
         mounts_file (str): Path to mounts file to check for path
-        path (str): Mount point of file system to check is remote
+        path (Path): Path to check is inside a remote mount
 
     Returns:
         bool: True if remote, False if local or failed to find
@@ -358,7 +352,7 @@ def check_mounts_file(mounts_file: str, path: Path) -> bool:
                 if parts[2] not in MOUNT_TYPES:
                     continue
                 mount_point = Path(parts[1]).resolve()
-                if is_subpath(mount_point, path):
+                if path.is_relative_to(mount_point):
                     return True
     except Exception:
         pass
@@ -389,14 +383,8 @@ def is_remote_path_macos(path: Path) -> bool:
                 if parts[4] not in MOUNT_TYPES:
                     continue
                 mount_point = Path(parts[2]).resolve()
-                if is_subpath(mount_point, path):
+                if path.is_relative_to(mount_point):
                     return True
         return False
     except Exception:
         return False
-
-
-def is_subpath(path1: Path, path2: Path) -> bool:
-    """Return True if one path is located inside the other"""
-
-    return path1.is_relative_to(path2) or path2.is_relative_to(path1)

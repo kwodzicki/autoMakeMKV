@@ -19,12 +19,12 @@ TRACKSIZE_REG = re.compile(
 
 
 def load_metadata(
-    dev: str,
+    dev: Path,
     discid: str | None = None,
     hashid: str | None = None,
     fpath: Path | None = None,
-    dbdir: str | None = None,
-) -> dict:
+    dbdir: Path | None = None,
+) -> dict | None:
     """
     Load data from given disc or file
 
@@ -47,7 +47,7 @@ def db_migrate(
     discid: str | None,
     hashid: str,
     dbdir: Path | None,
-) -> str:
+) -> Path:
 
     log = logging.getLogger(__name__)
     if discid is None:
@@ -84,9 +84,9 @@ def db_migrate(
 def save_metadata(
     info: dict,
     hashid: str,
-    fpath: str | None = None,
+    fpath: Path | None = None,
     replace: bool = False,
-    dbdir: str | None = None,
+    dbdir: Path | None = None,
 ) -> bool:
     """
     Save disc metadata to JSON file
@@ -114,12 +114,12 @@ def save_metadata(
     return True
 
 
-def file_from_id(discid: str, dbdir: Path | None = None):
+def file_from_id(discid: str, dbdir: Path | None = None) -> Path:
 
     return (dbdir or DBDIR) / f"{discid}.json"
 
 
-def get_vendor_model(path: str) -> tuple[str]:
+def get_vendor_model(path: Path) -> tuple[str, str]:
 
     vendor = model = ''
     if sys.platform.startswith('linux'):
@@ -135,7 +135,7 @@ def get_vendor_model(path: str) -> tuple[str]:
     return vendor, model
 
 
-def linux_vendor_model(path: Path) -> tuple[str]:
+def linux_vendor_model(path: Path) -> tuple[str, str]:
     """
     Get the vendor and model of drive
 
@@ -160,7 +160,7 @@ def linux_vendor_model(path: Path) -> tuple[str]:
     return vendor.strip(), model.strip()
 
 
-def windows_vendor_model(path: str) -> tuple[str]:
+def windows_vendor_model(path: Path) -> tuple[str, str]:
 
     c = wmi.WMI()
     for cd in c.Win32_CDROMDrive():

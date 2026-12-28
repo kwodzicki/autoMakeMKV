@@ -33,7 +33,7 @@ def movie(
     extras: bool,
     movie_lib_name: str | None = None,
     **kwargs,
-) -> tuple:
+) -> Path | None:
     """
     Plex format for Movie file name
 
@@ -50,8 +50,8 @@ def movie(
             for movie 'extras'
 
     Returns:
-        tuple : Yields a tuple of track ID to rip and the
-            path to save the ripped file to
+        Path | None : Full path of the output file, or None if the title
+            should not be ripped
 
     """
 
@@ -90,7 +90,7 @@ def series(
     extras: bool,
     series_lib_name: str | None = None,
     **kwargs,
-) -> tuple:
+) -> Path | None:
     """
     Plex format for Series file name
 
@@ -107,8 +107,8 @@ def series(
             for movie 'extras'
 
     Returns:
-        tuple : Yields a tuple of track ID to rip and the
-            path to save the ripped file to
+        Path | None : Full path of the output file, or None if the title
+            should not be ripped
 
     """
 

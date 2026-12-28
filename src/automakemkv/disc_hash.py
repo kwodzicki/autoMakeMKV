@@ -19,7 +19,7 @@ class DiscHasher(QtCore.QThread):
 
     FINISHED = QtCore.pyqtSignal(str, bool)
 
-    def __init__(self, root: str | None):
+    def __init__(self, root: Path | None):
         super().__init__()
 
         self.log = logging.getLogger(__name__)
@@ -57,7 +57,7 @@ class DiscHasher(QtCore.QThread):
         paths = [
             path
             for path in path.iterdir()
-            if path.suffix == ext
+            if path.name.endswith(ext)
         ]
 
         attempts = ATTEMPTS
@@ -107,10 +107,13 @@ def get_file_sizes(paths: list[Path]) -> list:
     so that call can be wrapped in try/except with retries and waits between
     trys
 
+    Paths are sorted as strings because Path sorting ignores case on Windows,
+    which could change the order of the files and, therefore, the hash.
+
     """
 
     output = []
-    for path in sorted(paths):
+    for path in sorted(paths, key=str):
         finfo = path.stat()
         output.append(
             finfo.st_size.to_bytes(8, byteorder=sys.byteorder, signed=True)
@@ -125,7 +128,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
         'src',
-        type=str,
+        type=Path,
         help='Disc source to scan/hash',
     )
 
@@ -145,11 +148,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     base = f"{args.out}_{sys.platform}"
-    hash_file = (args.outdir / base).with_suffix(".txt")
-    pick_file = (args.outdir / base).with_suffix(".pik")
+    hash_file = args.outdir / f"{base}.txt"
+    pick_file = args.outdir / f"{base}.pik"
 
     inst = DiscHasher(args.src)
-    hash_str = inst.get_hash(args.src)
+    hash_str = inst.get_hash()
     print(hash_str)
     with hash_file.open(mode='w') as oid:
         oid.write(hash_str)

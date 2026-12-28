@@ -22,7 +22,7 @@ def movie(
     everything: bool,
     extras: bool,
     **kwargs,
-) -> str | None:
+) -> Path | None:
     """
     Generate video_utils compliant movie name
 
@@ -31,7 +31,7 @@ def movie(
     MakeMKV_Watchdog.
 
     Arguments:
-        outdir (str) : Output directory for ripped title/track
+        outdir (Path) : Output directory for ripped title/track
         info (dict) : Contains information about all titles on
             dics that could/should be ripped
         ext (str) : File extension
@@ -43,8 +43,8 @@ def movie(
         **kwargs :
 
     Returns:
-        generator : Will return tuple of track ID for MakeMKV and
-            full-path of output file
+        Path | None : Full path of the output file, or None if the title
+            should not be ripped
 
     """
 
@@ -71,7 +71,7 @@ def movie(
         info.get('extra', 'extra'),
         info.get('extraTitle', '') or 'NA',
     )
-    return (outdir / '.'.join(fpath)).with_suffix(ext)
+    return outdir / f"{'.'.join(fpath)}{ext}"
 
 
 def series(
@@ -80,7 +80,7 @@ def series(
     ext: str,
     *args,
     **kwargs,
-) -> str | None:
+) -> Path | None:
     """
     Function for series output naming
 
@@ -89,7 +89,7 @@ def series(
     video_utils python package.
 
     Arguments:
-        outdir (str) : File output directory
+        outdir (Path) : File output directory
         title_id (str): Title number to rip
         info (dict) : Information about all tracks on disc
             that are flagged for ripping.
@@ -100,8 +100,9 @@ def series(
     Keyword arguments:
         **kwargs : Silently ignored
 
-    Yields:
-        tuple : Disc track ID and path to output file
+    Returns:
+        Path | None : Full path of the output file, or None if the title
+            should not be ripped
 
     """
 
@@ -133,7 +134,7 @@ def series(
         info.get('extraTitle', '') or 'NA',
     )
 
-    return (outdir / '.'.join(fpath)).with_suffix(ext)
+    return outdir / f"{'.'.join(fpath)}{ext}"
 
 
 def dbkey(info: dict) -> str:

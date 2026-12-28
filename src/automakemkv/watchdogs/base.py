@@ -5,6 +5,7 @@ Utilities for ripping titles
 
 import logging
 import sys
+from pathlib import Path
 from subprocess import Popen
 
 from PyQt5 import QtCore
@@ -41,7 +42,7 @@ class BaseWatchdog(QtCore.QThread):
         self,
         progress,
         *args,
-        root: str = UUID_ROOT,
+        root: Path = UUID_ROOT,
         cleanup: bool = True,
         **kwargs,
     ):
@@ -124,11 +125,11 @@ class BaseWatchdog(QtCore.QThread):
 
         sender.deleteLater()
 
-    @QtCore.pyqtSlot(str)
-    def handle_insert(self, dev: str):
+    @QtCore.pyqtSlot(object)
+    def handle_insert(self, dev: Path):
 
         obj = ripper.DiscHandler(
-            dev,
+            Path(dev),
             self.root,
             self.progress,
             cleanup=self._cleanup,

@@ -4,11 +4,11 @@ Utilities for ripping titles
 """
 
 import logging
-import os
 import time
 import copy
 import shutil
 import subprocess
+from pathlib import Path
 from threading import Event
 
 from PyQt5 import QtCore
@@ -51,8 +51,8 @@ class DiscHandler(QtCore.QObject):
 
     def __init__(
         self,
-        dev: str,
-        root: str,
+        dev: Path,
+        root: Path,
         progress,
         cleanup: bool = True,
         **kwargs,
@@ -104,23 +104,30 @@ class DiscHandler(QtCore.QObject):
         # To handle windows mount points, use drive split. Will be
         # empty on linux/mac. Append monotonic time to directory to
         # help ensure not collisions
-        drive, tail = os.path.splitdrive(dev)
-        if drive == '':
-            tmppath = os.path.basename(dev)
+        # drive, tail = os.path.splitdrive(dev)
+        # if drive == '':
+        #     tmppath = os.path.basename(dev)
+        # else:
+        #     tmppath = drive.rstrip(":") + "_drive"
+
+        if self.dev.drive == '':
+            tmppath = self.dev.name
         else:
-            tmppath = drive.rstrip(":") + "_drive"
+            tmppath = self.dev.drive.rstrip(":") + "_drive"
 
         self._tmpdir = {
-            'extract': os.path.join(SETTINGS.outdir, tmppath),
-            'backup': os.path.join(SETTINGS.tmpdir, tmppath),
+            'extract': SETTINGS.outdir / tmppath,
+            'backup': SETTINGS.tmpdir / tmppath,
         }
 
         self.hashid = None
-        self.discid = utils.get_discid(dev, root)  # This is pretty quick
+
+        # This is pretty quick
+        self.discid = utils.get_discid(self.dev, self.root)
 
         # Finding mount point can take a little bit, so we do in thread.
         # On windows, this thread should finish right away
-        self.dev_to_mnt = utils.DevToMount(dev)
+        self.dev_to_mnt = utils.DevToMount(self.dev)
         self.dev_to_mnt.FINISHED.connect(self.found_mount_point)
         self.dev_to_mnt.start()
 
@@ -138,7 +145,7 @@ class DiscHandler(QtCore.QObject):
         return self.hashid or self.discid
 
     @property
-    def tmpdir(self) -> str:
+    def tmpdir(self) -> Path:
         tmpdir = (
             self._tmpdir['backup']
             if self._backup and self.is_bluray else
@@ -147,7 +154,7 @@ class DiscHandler(QtCore.QObject):
 
         if self.hash is None:
             return tmpdir
-        return f"{tmpdir}_{self.hash}"
+        return tmpdir.parent / f"{tmpdir.name}_{self.hash}"
 
     def isRunning(self):
         """
@@ -159,7 +166,7 @@ class DiscHandler(QtCore.QObject):
             return self.ripper.isRunning()
         return False
 
-    def use_existing_backup(self, output: str) -> bool:
+    def use_existing_backup(self, output: Path) -> bool:
         """
         Returns:
             bool: If true, then use the existing backup, else create new
@@ -167,7 +174,7 @@ class DiscHandler(QtCore.QObject):
         """
 
         # If output doesn't exist, then return False; i.e., new backup
-        if not os.path.exists(output):
+        if not output.exists():
             return False
 
         dlg = BackupExists(output)
@@ -238,7 +245,7 @@ class DiscHandler(QtCore.QObject):
         # We compute disc hash in thread to keep the GUI alive.
         # When finished will trigger the disc_lookup method,
         # passing in the disc hash
-        self.mnt = None if mnt == '' else mnt
+        self.mnt = None if mnt == '' else Path(mnt)
         self.disc_hasher = disc_hash.DiscHasher(self.mnt)
         self.disc_hasher.FINISHED.connect(self.disc_lookup)
         self.disc_hasher.start()
@@ -341,7 +348,7 @@ class DiscHandler(QtCore.QObject):
         # If we want to backup, then reopen metadata for tagging
         if result == metadata.BACKUP_THEN_TAG:
             self._backup = True
-            output = os.path.join(self.tmpdir, BACKUP_FILE)
+            output = self.tmpdir / BACKUP_FILE
             if self.use_existing_backup(output):
                 # If using existing, then call method and then return
                 self.rip_finished(output)
@@ -519,7 +526,7 @@ class DiscHandler(QtCore.QObject):
             self.dev,
             self.tmpdir,
         )
-        os.makedirs(self.tmpdir, exist_ok=True)
+        self.tmpdir.mkdir(parents=True, exist_ok=True)
 
         # Set up ripper based on single or multi-title rip
         # The FINISHED signal processing is specific to type
@@ -535,7 +542,7 @@ class DiscHandler(QtCore.QObject):
                 self.progress,
             )
         else:
-            output = os.path.join(self.tmpdir, BACKUP_FILE)
+            output = self.tmpdir / BACKUP_FILE
             if self.use_existing_backup(output):
                 # If using existing, then call method and then return
                 self.EJECT_DISC.emit()
@@ -598,7 +605,7 @@ class DiscHandler(QtCore.QObject):
         # IF failed, then emit FINISHED for cleanup
         if not success:
             try:
-                os.rmdir(self.tmpdir)
+                self.tmpdir.rmdir()
             except Exception:
                 pass
             self.FINISHED.emit()
@@ -634,7 +641,7 @@ class DiscHandler(QtCore.QObject):
             self.extractor.deleteLater()
 
         if previous_output != '':
-            self._nfail += not os.path.exists(previous_output)
+            self._nfail += not previous_output.exists()
 
         # If there are still titles to extract (paths left) AND we have
         # not had a cancel event
@@ -680,7 +687,7 @@ class DiscHandler(QtCore.QObject):
                 self.tmpdir,
             )
 
-            if os.path.isdir(self.tmpdir):
+            if self.tmpdir.is_dir():
                 try:
                     shutil.rmtree(self.tmpdir)
                 except Exception as err:
@@ -689,9 +696,9 @@ class DiscHandler(QtCore.QObject):
                         self.tmpdir,
                         err,
                     )
-            elif os.path.isfile(self.tmpdir):
+            elif self.tmpdir.is_file():
                 try:
-                    os.remove(self.tmpdir)
+                    self.tmpdir.unlink()
                 except Exception as err:
                     self.log.warning(
                         "Failed to remove file '%s': %s",
@@ -715,7 +722,7 @@ class RipTitle(makemkv.MakeMKVRip):
         title: str,
         info: dict,
         fname: str,
-        tmpdir: str,
+        tmpdir: Path,
         progress,
     ):
         """
@@ -744,6 +751,7 @@ class RipTitle(makemkv.MakeMKVRip):
         )
 
         self.fname = fname
+        self.info = info
         self.progress = progress
         self.progress.MKV_ADD_DISC.emit(self.dev, info, False)
 
@@ -787,9 +795,9 @@ class RipTitle(makemkv.MakeMKVRip):
 
         # Get listing of files in output directory
         files = [
-            os.path.join(self.output, item)
-            for item in os.listdir(self.output)
-            if item.endswith('.mkv')
+            item
+            for item in self.output.iterdir()
+            if item.suffix == '.mkv'
         ]
 
         # If bad return code or failure
@@ -801,12 +809,12 @@ class RipTitle(makemkv.MakeMKVRip):
             )
             fdirs = []
             for fname in files:
-                fdir = os.path.dirname(fname)
+                fdir = fname.parent
                 fdirs.append(fdir)
-                os.remove(fname)
+                fname.unlink()
             for fdir in set(fdirs):
                 try:
-                    os.rmdir(fdir)
+                    fdir.rmdir()
                 except FileNotFoundError:
                     pass
                 else:
@@ -824,7 +832,7 @@ class RipTitle(makemkv.MakeMKVRip):
         if len(files) > 1:
             self.log.error("%s - Too many output files: %s", self.dev, files)
             for fname in files:
-                os.remove(fname)
+                fname.unlink()
             return False
 
         self.log.info(
@@ -834,12 +842,11 @@ class RipTitle(makemkv.MakeMKVRip):
             self.fname,
         )
         # Ensure output directory exists
-        os.makedirs(
-            os.path.dirname(self.fname),
-            exist_ok=True,
-        )
+        self.fname.parent.mkdir(parents=True, exist_ok=True)
         # Rename the file
-        os.rename(files[0], self.fname)
+        files[0].rename(self.fname)
+        # kwargs_file =
+        print(self.info['titles'][self.title])
 
         return True
 
@@ -919,9 +926,9 @@ class RipDisc(makemkv.MakeMKVRip):
         self.log.debug('%s - Running rip disc', self.dev)
 
         # If output already exists, then delete it
-        if os.path.exists(self.output):
+        if self.output.exists():
             try:
-                os.remove(self.output)
+                self.output.unlink()
             except IsADirectoryError:
                 shutil.rmtree(self.output)
             except FileNotFoundError:
@@ -949,7 +956,7 @@ class RipDisc(makemkv.MakeMKVRip):
             self.log.warning("%s - Error backing up disc", self.dev)
 
             try:
-                os.remove(self.output)
+                self.output.unlink()
             except IsADirectoryError:
                 shutil.rmtree(self.output)
             except FileNotFoundError:
@@ -966,7 +973,7 @@ class ExtractFromDVD(makemkv.MakeMKVRip):
 
     """
 
-    def __init__(self, src: str, paths: dict, tmpdir: str, progress):
+    def __init__(self, src: str, paths: dict, tmpdir: Path, progress):
         """
         Extract a given title from a DVD backup
 
@@ -974,7 +981,7 @@ class ExtractFromDVD(makemkv.MakeMKVRip):
             src (str): Path to DVD backup iso
             paths (dict): Dictionary with keys indicating title to extract
                 and values file to extract/move to
-            tmpdir (str): Temporary directory to extract titles to
+            tmpdir (Path): Temporary directory to extract titles to
             progress: Progress widget
 
         """
@@ -1017,7 +1024,7 @@ class ExtractFromDVD(makemkv.MakeMKVRip):
 
         # Get output path for file
 
-        if os.path.isfile(output):
+        if output.is_file():
             self.log.warning(
                 "%s - Output file already exists, skipping: %s",
                 self.src,
@@ -1041,11 +1048,11 @@ class ExtractFromDVD(makemkv.MakeMKVRip):
 
         # Get base name of the source file and then get all files in the
         # output directory that are NOT then source file
-        fname = os.path.basename(self.src)
+        fname = self.src.name
         files = [
-            os.path.join(self.output, item)
-            for item in os.listdir(self.output)
-            if item != fname
+            item
+            for item in self.output.iterdir()
+            if item.name != fname
         ]
 
         # If there was an error during extration
@@ -1057,7 +1064,7 @@ class ExtractFromDVD(makemkv.MakeMKVRip):
             )
             if len(files) > 0:
                 for file in files:
-                    os.remove(file)
+                    file.unlink()
 
             return False
 
@@ -1065,7 +1072,7 @@ class ExtractFromDVD(makemkv.MakeMKVRip):
         if len(files) != 1:
             self.log.error("%s - Too many output files!", self.src)
             for fname in files:
-                os.remove(fname)
+                fname.unlink()
             return False
 
         # Rename/move the extracted file to where it should be
@@ -1076,13 +1083,10 @@ class ExtractFromDVD(makemkv.MakeMKVRip):
             output,
         )
         # Ensure output directory exists
-        os.makedirs(
-            os.path.dirname(output),
-            exist_ok=True,
-        )
+        output.parent.mkdir(parents=True, exist_ok=True)
 
         # Rename the file
-        os.rename(files[0], output)
+        files[0].rename(output)
 
         return True
 
@@ -1098,7 +1102,7 @@ class ExtractFromBluRay(QtCore.QThread):
     SUCCESS = QtCore.pyqtSignal(str)
     FINISHED = QtCore.pyqtSignal(str)
 
-    def __init__(self, src: str, paths: dict, info: dict, progress):
+    def __init__(self, src: Path, paths: dict, info: dict, progress):
         """
         Rip titles from Blu-Ray backup directory
 
@@ -1173,7 +1177,7 @@ class ExtractFromBluRay(QtCore.QThread):
 
         self.FINISHED.emit(output)
 
-    def extract(self, output: str) -> bool | None:
+    def extract(self, output: Path) -> bool | None:
         # Try to get preferred language from MakeMKV settings and set
         # lang_opts if found
         lang = MAKEMKV_SETTINGS.get('app_PreferredLanguage', None)
@@ -1184,7 +1188,7 @@ class ExtractFromBluRay(QtCore.QThread):
                 '--subtitle-tracks', lang,
             ]
 
-        if os.path.isfile(output):
+        if output.is_file():
             self.log.warning(
                 "%s - Output file already exists, skipping: %s",
                 self.src,
@@ -1193,10 +1197,7 @@ class ExtractFromBluRay(QtCore.QThread):
             return
 
         # Ensure directory for output file exists
-        os.makedirs(
-            os.path.dirname(output),
-            exist_ok=True,
-        )
+        output.parent.mkdir(parents=True, exist_ok=True)
 
         # Try to get the source playlist/stream for the title
         title_src = (
@@ -1217,9 +1218,9 @@ class ExtractFromBluRay(QtCore.QThread):
 
         # Build full path to file based on extension
         if title_src.endswith(PLAYLIST_EXT):
-            title_src = os.path.join(self.src, *PLAYLIST_DIR, title_src)
+            title_src = self.src.joinpath(*PLAYLIST_DIR, title_src)
         elif title_src.endswith(STREAM_EXT):
-            title_src = os.path.join(self.src, *STREAM_DIR, title_src)
+            title_src = self.src.joinpath(*STREAM_DIR, title_src)
         else:
             self.log.warning(
                 "%s - File not currently supported: %s",
@@ -1228,10 +1229,9 @@ class ExtractFromBluRay(QtCore.QThread):
             )
             return False
 
-        outtmp, _ = os.path.splitext(self.src)
-        outtmp = f"{outtmp}.mkv"
+        outtmp = self.src.with_suffix(".mkv")
         # Build mkvmerge command to run
-        cmd = [MKVMERGE, '-o', outtmp]
+        cmd = [MKVMERGE, '-o', str(outtmp)]
         if lang is not None:
             cmd.extend(lang_opts)
         cmd.append(title_src)
@@ -1264,7 +1264,7 @@ class ExtractFromBluRay(QtCore.QThread):
 
         if self.proc.returncode != 0:
             try:
-                os.remove(outtmp)  # Delete the file on failure
+                outtmp.unlink()  # Delete the file on failure
             except Exception:
                 pass
             return False
@@ -1277,7 +1277,7 @@ class ExtractFromBluRay(QtCore.QThread):
         # Check for running; will not be set if ripper cancelled
         if not self._running.is_set():
             try:
-                os.remove(output)  # Delete the file on failure
+                output.unlink()  # Delete the file on failure
             except Exception:
                 pass
 
@@ -1297,7 +1297,7 @@ class ExtractFromBluRay(QtCore.QThread):
             'PRGC',
             'Moving file...',
         )
-        os.replace(src_f, dst_f)
+        src_f.replace(dst_f)
         self.progress.MKV_PROGRESS_VALUE.emit(self.src, 100, 100, 100)
 
     def copy_file(self, src_f: str, dst_f: str) -> None:
@@ -1314,7 +1314,7 @@ class ExtractFromBluRay(QtCore.QThread):
         )
 
         # File move with progress
-        total_size = os.path.getsize(src_f)
+        total_size = src_f.stat().st_size
         copied = 0
         with open(src_f, mode='rb') as src, open(dst_f, mode='wb') as dst:
             while self._running.is_set():
@@ -1334,19 +1334,20 @@ class ExtractFromBluRay(QtCore.QThread):
                     int(percent / 2) + 50,
                     100,
                 )
-        os.remove(src_f)
+        src_f.unlink()
 
     @staticmethod
-    def on_same_filesystem(path1: str, path2: str) -> bool:
+    def on_same_filesystem(path1: Path, path2: Path) -> bool:
         """
         Return True if path1 and path2 are on the same filesystem.
 
         """
 
-        if not os.path.exists(path1):
+        if not path1.exists():
             raise FileNotFoundError(f"{path1} does not exist")
 
-        if not os.path.exists(path2):
-            path2 = os.path.dirname(os.path.abspath(path2) or ".")
+        if not path2.exists():
+            # path2 = os.path.dirname(os.path.abspath(path2) or ".")
+            path2 = (path2.resolve() or ".").parent
 
-        return os.stat(path1).st_dev == os.stat(path2).st_dev
+        return path1.stat().st_dev == path2.stat().st_dev

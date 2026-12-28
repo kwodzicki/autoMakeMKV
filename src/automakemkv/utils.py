@@ -2,6 +2,7 @@ import logging
 import os
 import sys
 import time
+from pathlib import Path
 
 from PyQt5 import QtCore
 
@@ -10,7 +11,7 @@ from . import UUID_ROOT, LABEL_ROOT, HOMEDIR
 TIMEOUT = 60.0  # Timeout to wait for disc to mount
 
 
-def get_discid(discDev: str, root: str = UUID_ROOT, **kwargs) -> str | None:
+def get_discid(discDev: Path, root: Path = UUID_ROOT, **kwargs) -> str | None:
     """
     Find disc UUID
 
@@ -30,12 +31,10 @@ def get_discid(discDev: str, root: str = UUID_ROOT, **kwargs) -> str | None:
     if not sys.platform.startswith('linux'):
         return
 
-    for item in os.listdir(root):
-        path = os.path.join(root, item)
-        src = os.readlink(path)
-        src = os.path.abspath(os.path.join(root, src))
+    for path in root.iterdir():
+        src = Path.readlink(path).resolve()
         if src == discDev:
-            return item
+            return path.name
 
     return
 
@@ -46,8 +45,8 @@ class DevToMount(QtCore.QThread):
 
     def __init__(
         self,
-        dev: str,
-        root: str = LABEL_ROOT,
+        dev: Path,
+        root: Path = LABEL_ROOT,
         **kwargs,
     ):
         super().__init__()
@@ -80,7 +79,7 @@ class DevToMount(QtCore.QThread):
             path = self.iter_items()
             if path is not None:
                 self.log.debug("%s - Found path: %s", self.dev, path)
-                return path
+                return str(path)
 
             time.sleep(3.0)
 
@@ -91,17 +90,17 @@ class DevToMount(QtCore.QThread):
 
         # Iterate over all items in the root dir
         try:
-            items = os.listdir(self.root)
+            paths = list(self.root.iterdir())
         except Exception:
             return None
 
-        for item in items:
+        for path in paths:
             # Get the real path of the item
             try:
-                path = os.path.realpath(os.path.join(self.root, item))
+                item = path.name
+                path = path.resolve()
             except Exception:
                 continue
-
             if path != self.dev:
                 continue
 
@@ -110,9 +109,9 @@ class DevToMount(QtCore.QThread):
                 if i == 1:  # If second loop, then escape the string
                     item = item.encode().decode('unicode_escape')
                 # Build full path to what should be mount path
-                path = os.path.join('/media', self.uname, item)
+                path = Path('/media') / self.uname / item
                 try:
-                    _ = os.listdir(path)
+                    _ = list(path.iterdir())
                 except Exception:
                     pass
                 else:
@@ -128,11 +127,11 @@ def load_makemkv_settings() -> dict:
     """
 
     settings = {}
-    file = os.path.join(HOMEDIR, '.MakeMKV', 'settings.conf')
-    if not os.path.isfile(file):
+    file = HOMEDIR / '.MakeMKV' / 'settings.conf'
+    if not file.is_file():
         return settings
 
-    with open(file, mode='r') as iid:
+    with file.open(mode='r') as iid:
         for line in iid.readlines():
             try:
                 key, val = line.strip().split('=')

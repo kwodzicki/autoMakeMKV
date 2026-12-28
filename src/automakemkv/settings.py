@@ -3,6 +3,7 @@ import os
 import sys
 import json
 import subprocess
+from pathlib import Path
 from threading import Lock
 
 from PyQt5 import QtWidgets
@@ -24,9 +25,9 @@ class Settings(QtCore.QObject):
 
     def __init__(
         self,
-        settings_file: str,
-        videodir: str,
-        dbdir: str,
+        settings_file: Path,
+        videodir: Path,
+        dbdir: Path,
         name: str,
     ):
         """
@@ -39,8 +40,8 @@ class Settings(QtCore.QObject):
         self._log = logging.getLogger(__name__)
         self._lock = Lock()
         self._settings = {
-            'outdir': videodir,
-            'dbdir': dbdir,
+            'outdir': str(videodir),
+            'dbdir': str(dbdir),
             'everything': False,
             'extras': False,
             'convention': 'plex',
@@ -48,16 +49,22 @@ class Settings(QtCore.QObject):
 
         self._name = name
         self._settings_file = settings_file
-        self._backupdir = os.path.join(videodir, f"{name}_tmp")
+        self._backupdir = videodir / f"{name}_tmp"
         self._is_remote = False
 
-        os.makedirs(self._backupdir, exist_ok=True)
+        self._backupdir.mkdir(parents=True, exist_ok=True)
 
         # Use signal/slot os that dialog is in main thread
         self.REMOTE_DIALOG.connect(self._remote_dialog)
 
     def __repr__(self) -> str:
         return str(self._settings)
+
+    @staticmethod
+    def __normalize_path(val: str | Path) -> tuple[str, Path]:
+        if isinstance(val, str):
+            return val, Path(val)
+        return str(val), val
 
     @QtCore.pyqtSlot()
     def _remote_dialog(self):
@@ -76,26 +83,28 @@ class Settings(QtCore.QObject):
 
     @property
     def dbdir(self) -> str:
-        return self._settings['dbdir']
+        return Path(self._settings['dbdir'])
 
     @dbdir.setter
-    def dbdir(self, val: str):
+    def dbdir(self, val: str | Path):
+        val, _ = self.__normalize_path(val)
         self._settings['dbdir'] = val
 
     @property
-    def outdir(self) -> str:
-        return self._settings['outdir']
+    def outdir(self) -> Path:
+        return Path(self._settings['outdir'])
 
     @outdir.setter
-    def outdir(self, val: str):
+    def outdir(self, val: str | Path):
+        val, valp = self.__normalize_path(val)
         self._settings['outdir'] = val
-        self.is_remote = is_remote_path(val)
+        self.is_remote = is_remote_path(valp)
 
     @property
-    def tmpdir(self) -> str:
+    def tmpdir(self) -> Path:
         if self.is_remote:
             return self._backupdir
-        return self._settings['outdir']
+        return Path(self._settings['outdir'])
 
     @property
     def everything(self) -> str:
@@ -131,11 +140,11 @@ class Settings(QtCore.QObject):
         """
 
         with self._lock:
-            if os.path.isfile(self._settings_file):
+            if self._settings_file.is_file():
                 logging.getLogger(__name__).debug(
                     'Loading settings from %s', self._settings_file,
                 )
-                with open(self._settings_file, 'r') as fid:
+                with self._settings_file.open(mode='r') as fid:
                     settings = json.load(fid)
 
                 if cancel:
@@ -196,7 +205,7 @@ class Settings(QtCore.QObject):
             logging.getLogger(__name__).debug(
                 'Saving settings to %s', self._settings_file,
             )
-            with open(self._settings_file, 'w') as fid:
+            with self._settings_file.open(mode='w') as fid:
                 json.dump(settings, fid)
 
 
@@ -206,7 +215,7 @@ class RemoteDirDialog(QtWidgets.QDialog):
 
     """
 
-    def __init__(self, outdir: str, tmpdir: str, name: str):
+    def __init__(self, outdir: Path, tmpdir: Path, name: str):
         super().__init__()
 
         self._name = name
@@ -221,13 +230,13 @@ class RemoteDirDialog(QtWidgets.QDialog):
         message = (
             "The request output directory: ",
             os.linesep,
-            outdir,
+            str(outdir),
             os.linesep,
             "looks to be a remote file system.",
             os.linesep,
             "Full disc backups for Blu-rays will be saved to: ",
             os.linesep,
-            tmpdir,
+            str(tmpdir),
             os.linesep,
             "Final output files will still be saved to the requested path.",
             "",
@@ -240,7 +249,7 @@ class RemoteDirDialog(QtWidgets.QDialog):
         self.setLayout(self.layout)
 
 
-def is_remote_path(path: str) -> bool:
+def is_remote_path(path: Path) -> bool:
     """
     Determine if the given path is located on a remote filesystem
 
@@ -266,7 +275,7 @@ def is_remote_path(path: str) -> bool:
     raise NotImplementedError(f"Unsupported platform: {system}")
 
 
-def is_remote_path_windows(path):
+def is_remote_path_windows(path: Path) -> bool:
     """
     Check if a given path on Windows is on a remote network share.
 
@@ -282,9 +291,7 @@ def is_remote_path_windows(path):
 
     DRIVE_REMOTE = 4
 
-    path = os.path.abspath(path)
-    if not path.endswith("\\"):
-        path = os.path.splitdrive(path)[0] + "\\"
+    path = path.resolve().parts[0]
 
     GetDriveTypeW = ctypes.windll.kernel32.GetDriveTypeW
     GetDriveTypeW.argtypes = [ctypes.c_wchar_p]
@@ -294,7 +301,7 @@ def is_remote_path_windows(path):
     return drive_type == DRIVE_REMOTE
 
 
-def is_remote_path_linux(path: str) -> bool:
+def is_remote_path_linux(path: Path) -> bool:
     """
     Check if a given path on Linux is mounted from a remote filesystem.
 
@@ -308,6 +315,7 @@ def is_remote_path_linux(path: str) -> bool:
         bool: True if the path is on a remote share, False otherwise.
     """
 
+    path = path.resolve()
     # 1. Check /proc/mounts
     if check_mounts_file("/proc/mounts", path):
         return True
@@ -318,10 +326,9 @@ def is_remote_path_linux(path: str) -> bool:
 
     # 3. Check if under GVFS mount
     uid = os.getuid()
-    gvfs_path = f"/run/user/{uid}/gvfs"
+    gvfs_path = Path(f"/run/user/{uid}/gvfs")
     try:
-        real_path = os.path.realpath(path)
-        if real_path.startswith(gvfs_path):
+        if is_subpath(gvfs_path.parents, path):
             return True
     except Exception:
         pass
@@ -329,7 +336,7 @@ def is_remote_path_linux(path: str) -> bool:
     return False
 
 
-def check_mounts_file(mounts_file: str, path: str) -> bool:
+def check_mounts_file(mounts_file: str, path: Path) -> bool:
     """
     Check given mount file for path
 
@@ -348,16 +355,17 @@ def check_mounts_file(mounts_file: str, path: str) -> bool:
                 parts = line.split()
                 if len(parts) < 3:
                     continue
-                mount_point = parts[1]
-                fs_type = parts[2]
-                if path.startswith(mount_point) and fs_type in MOUNT_TYPES:
+                if parts[2] not in MOUNT_TYPES:
+                    continue
+                mount_point = Path(parts[1]).resolve()
+                if is_subpath(mount_point, path):
                     return True
     except Exception:
         pass
     return False
 
 
-def is_remote_path_macos(path: str) -> bool:
+def is_remote_path_macos(path: Path) -> bool:
     """
     Check if a given path on macOS is mounted from a remote filesystem.
 
@@ -373,15 +381,22 @@ def is_remote_path_macos(path: str) -> bool:
     """
 
     try:
-        path = os.path.abspath(path)
+        path = path.resolve()
         output = subprocess.check_output(["mount"], text=True)
         for line in output.splitlines():
             if "on " in line and "type " in line:
                 parts = line.split()
-                mount_point = parts[2]
-                fs_type = parts[4]
-                if path.startswith(mount_point) and fs_type in MOUNT_TYPES:
+                if parts[4] not in MOUNT_TYPES:
+                    continue
+                mount_point = Path(parts[2]).resolve()
+                if is_subpath(mount_point, path):
                     return True
         return False
     except Exception:
         return False
+
+
+def is_subpath(path1: Path, path2: Path) -> bool:
+    """Return True if one path is located inside the other"""
+
+    return path1.is_relative_to(path2) or path2.is_relative_to(path1)

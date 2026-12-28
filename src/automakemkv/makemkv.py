@@ -6,6 +6,7 @@ Utilities for running MakeMKV
 import logging
 import re
 
+from pathlib import Path
 from threading import Event
 from subprocess import (
     check_output,
@@ -63,7 +64,7 @@ class MakeMKVThread(QtCore.QThread):
         self,
         command: str,
         title: str | None = None,
-        output: str | None = None,
+        output: Path | None = None,
         **opts,
     ):
         """
@@ -252,7 +253,7 @@ class MakeMKVThread(QtCore.QThread):
         if self.title is not None:
             cmd.append(self.title)
         if self.output is not None:
-            cmd.append(self.output)
+            cmd.append(str(self.output))
 
         self.log.debug(
             "%s - Running command : %s",
@@ -351,7 +352,7 @@ class MakeMKVInfo(MakeMKVThread):
 
     def __init__(
         self,
-        dev: str,
+        dev: Path,
         discid: str,
         dbdir: str | None = None,
         **kwargs,

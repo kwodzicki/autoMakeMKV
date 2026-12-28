@@ -10,13 +10,13 @@ program suite.
 """
 
 import logging
-import os
+from pathlib import Path
 
 from .utils import replace_chars
 
 
 def movie(
-    outdir: str,
+    outdir: Path,
     info: dict,
     ext: str,
     everything: bool,
@@ -71,11 +71,11 @@ def movie(
         info.get('extra', 'extra'),
         info.get('extraTitle', '') or 'NA',
     )
-    return os.path.join(outdir, '.'.join(fpath)+ext)
+    return (outdir / '.'.join(fpath)).with_suffix(ext)
 
 
 def series(
-    outdir: str,
+    outdir: Path,
     info: dict,
     ext: str,
     *args,
@@ -133,7 +133,7 @@ def series(
         info.get('extraTitle', '') or 'NA',
     )
 
-    return os.path.join(outdir, '.'.join(fpath)+ext)
+    return (outdir / '.'.join(fpath)).with_suffix(ext)
 
 
 def dbkey(info: dict) -> str:

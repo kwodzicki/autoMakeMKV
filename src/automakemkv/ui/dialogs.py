@@ -1,9 +1,7 @@
-import os
-
 from PyQt5 import QtWidgets
 from PyQt5 import QtCore
 
-from .. import NAME, SETTINGS
+from .. import NAME, SETTINGS, LINESEP
 from ..path_utils import CONVENTIONS
 from . import widgets
 
@@ -24,13 +22,13 @@ class MissingDirDialog(QtWidgets.QDialog):
         self.layout = QtWidgets.QVBoxLayout()
         message = (
             "Could not find the requested output directory: ",
-            os.linesep,
+            LINESEP,
             outdir,
-            os.linesep,
+            LINESEP,
             "Would you like to select a new one?",
         )
         message = QtWidgets.QLabel(
-            os.linesep.join(message)
+            LINESEP.join(message)
         )
         self.layout.addWidget(message)
         self.layout.addWidget(self.buttonBox)
@@ -73,14 +71,14 @@ class BackupExists(QtWidgets.QDialog):
         self.layout = QtWidgets.QVBoxLayout()
         message = (
             "It looks like there may already be a backup image at:",
-            os.linesep,
+            LINESEP,
             output,
-            os.linesep,
+            LINESEP,
             "Would you like to try to extract titles from it (Use Existing)",
             "or would you like to create a fresh backup (Create New Backup)?",
         )
         message = QtWidgets.QLabel(
-            os.linesep.join(message)
+            LINESEP.join(message)
         )
         self.layout.addWidget(message)
         self.layout.addWidget(self.buttonBox)
@@ -336,8 +334,8 @@ class SettingsWidget(QtWidgets.QWidget):
         radio_widget.setLayout(radio_layout)
 
         # Set default values
-        self.outdir.setText(SETTINGS.outdir)
-        self.dbdir.setText(SETTINGS.dbdir)
+        self.outdir.setText(str(SETTINGS.outdir))
+        self.dbdir.setText(str(SETTINGS.dbdir))
         self.features.setChecked(True)
         self.everything.setChecked(SETTINGS.everything)
         self.extras.setChecked(SETTINGS.extras)

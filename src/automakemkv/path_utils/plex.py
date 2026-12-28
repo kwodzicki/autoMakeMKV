@@ -9,7 +9,7 @@ program suite.
 
 """
 
-import os
+from pathlib import Path
 
 from .utils import replace_chars
 
@@ -26,7 +26,7 @@ EXTRA_LOOKUP = {
 
 
 def movie(
-    outdir: str,
+    outdir: Path,
     info: dict,
     ext: str,
     everything: bool,
@@ -41,7 +41,7 @@ def movie(
     given inforamtion about the title.
 
     Arguments:
-        outdir (str) : Output directoy to place ripped
+        outdir (Path) : Output directoy to place ripped
             file in.
         info (dict) : Information about all titles that
             should be ripped.
@@ -71,10 +71,7 @@ def movie(
                 EXTRA_LOOKUP[info['extra']],
                 "{extraTitle}{ext}".format(ext=ext, **info),
             )
-            return os.path.join(
-                outdir,
-                *replace_chars(*fpath),
-            )
+            return outdir.joinpath(*replace_chars(*fpath))
 
         extraTitle = 'edition-{extraTitle}'.format(**info)
         base = f"{base} {{{extraTitle}}}"
@@ -82,14 +79,11 @@ def movie(
         return None
 
     fpath += (f"{base}{ext}",)
-    return os.path.join(
-        outdir,
-        *replace_chars(*fpath),
-    )
+    return outdir.joinpath(*replace_chars(*fpath))
 
 
 def series(
-    outdir: str,
+    outdir: Path,
     info: dict,
     ext: str,
     everything: bool,
@@ -104,7 +98,7 @@ def series(
     given inforamtion about the title.
 
     Arguments:
-        outdir (str) : Output directoy to place ripped
+        outdir (Path) : Output directoy to place ripped
             file in.
         info (dict) : Information about all titles that
             should be ripped.
@@ -147,20 +141,14 @@ def series(
                 EXTRA_LOOKUP[info['extra']],
                 "{episodeTitle}{ext}".format(ext=ext, **info),
             )
-            return os.path.join(
-                outdir,
-                *replace_chars(*fpath),
-             )
+            return outdir.joinpath(*replace_chars(*fpath))
 
         # If here, then episode number was defined and need to append the
         # extra 'type' to the end of the file name
         fpath += (
             "{episodeTitle}-{extra}{ext}".format(ext=ext, **info),
         )
-        return os.path.join(
-            outdir,
-            *replace_chars(*fpath),
-        )
+        return outdir.joinpath(*replace_chars(*fpath))
     elif extras and not everything:
         return None
 
@@ -172,7 +160,4 @@ def series(
     fpath += (
         ' - '.join(base).format(ext=ext, **info),
     )
-    return os.path.join(
-        outdir,
-        *replace_chars(*fpath),
-    )
+    return outdir.joinpath(*replace_chars(*fpath))

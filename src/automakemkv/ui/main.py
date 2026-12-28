@@ -1,6 +1,5 @@
 import logging
 import sys
-import os
 import argparse
 
 from PyQt5 import QtWidgets
@@ -28,7 +27,7 @@ class SystemTray(QtWidgets.QSystemTrayIcon):
 
     def __init__(self, app, name=NAME, cleanup: bool = True):
 
-        super().__init__(QtGui.QIcon(TRAY_ICON), app)
+        super().__init__(QtGui.QIcon(str(TRAY_ICON)), app)
 
         self.setToolTip(NAME)
         self.__log = logging.getLogger(__name__)
@@ -151,10 +150,10 @@ class SystemTray(QtWidgets.QSystemTrayIcon):
         }
         for key, lname in dirs.items():
             val = getattr(SETTINGS, key)
-            if os.path.isdir(val):
+            if val.is_dir():
                 continue
 
-            dlg = dialogs.MissingDirDialog(val, lname)
+            dlg = dialogs.MissingDirDialog(str(val), lname)
             if not dlg.exec_():
                 self.quit(force=True)
                 continue
@@ -194,7 +193,7 @@ def cli():
 
     app = QtWidgets.QApplication(sys.argv)
     app.setApplicationName(NAME)
-    app.setWindowIcon(QtGui.QIcon(APP_ICON))
+    app.setWindowIcon(QtGui.QIcon(str(APP_ICON)))
     app.setQuitOnLastWindowClosed(False)
     _ = SystemTray(app, cleanup=not args.no_cleanup)
     res = app.exec_()

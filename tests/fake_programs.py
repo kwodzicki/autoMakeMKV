@@ -12,7 +12,11 @@ of the programs is changed by creating (empty) files with the following names:
     - no_drive : makemkvcon does not find any drives
     - fail_backup : Disc backup fails
     - hold_makemkvcon : Rips and backups do not finish until file is removed
+    - hold_scan : Disc scans do not finish until file is removed
     - hold_mkvmerge : Extractions do not finish until file is removed
+    - many_lines : makemkvcon writes more progress than fits in a pipe
+    - partial_line : makemkvcon writes lines that are cut short, as happens
+        when it is stopped while writing
 
 """
 
@@ -37,14 +41,26 @@ def message(text: str) -> None:
     print(text, flush=True)
 
 
-def progress(name: str) -> None:
-    """Write robot progress to stderr, then wait for hold to be removed"""
+def progress(hold: str) -> None:
+    """
+    Write robot progress, then wait for hold to be removed
 
-    print('PRGC:1,0,"Saving"', file=sys.stderr)
-    print('PRGT:1,0,"All"', file=sys.stderr)
-    for value in (0, 32768, 65536):
-        print(f'PRGV:{value},{value},65536', file=sys.stderr, flush=True)
-    while flag(name):
+    Arguments:
+        hold (str): Name of the flag that stops the program from finishing
+
+    """
+
+    stream = sys.stdout if '--progress=-same' in sys.argv else sys.stderr
+    print('PRGC:1,0,"Saving"', file=stream)
+    print('PRGT:1,0,"All, titles"', file=stream)
+    if flag('partial_line'):
+        print('PRGV:32768,32', file=stream)
+        print('PRGC:1', file=stream)
+        message('TINFO:0,16')
+    for value in range(0, 65536, 8 if flag('many_lines') else 32768):
+        print(f'PRGV:{value},{value},65536', file=stream)
+    print('PRGV:65536,65536,65536', file=stream, flush=True)
+    while flag(hold):
         time.sleep(0.02)
 
 
@@ -65,6 +81,7 @@ def makemkvcon(args: list[str]) -> int:
         return 0
 
     if command == 'info':
+        progress('hold_scan')
         message('CINFO:2,0,"FAKE_DISC"')
         for i in range(NTITLES):
             message(f'TINFO:{i},16,0,"{i:05d}.mpls"')

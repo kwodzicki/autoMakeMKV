@@ -175,7 +175,6 @@ class TestBackupThenTag(DiscCase):
             self.finish(self.handler)
         self.assertEqual(self.videos(), {})
         self.assertEqual(len(self.backups()), 1)
-        # Adding and then removing right away can abort the app
         self.assertEqual(added, [])
 
     def test_backup_fails(self) -> None:

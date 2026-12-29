@@ -6,12 +6,13 @@ Utilities for running MakeMKV
 import logging
 import re
 
+from functools import partial
 from pathlib import Path
-from threading import Event
 from subprocess import (
     check_output,
     Popen,
     PIPE,
+    STDOUT,
     TimeoutExpired,
     CalledProcessError,
 )
@@ -22,6 +23,7 @@ from . import MAKEMKVCON
 from .mkv_lookup import AP
 
 DEVICE_MSG = 'DRV:'
+PROGRESS_MSG = 'PRG'
 SANITIZE = (
     DEVICE_MSG,
     'MSG:1004',
@@ -35,7 +37,7 @@ DEFAULT_KWARGS = {
     'noscan': True,
     'minlength': 0,
     'messages': '-stdout',
-    'progress': '-stderr',
+    'progress': '-same',  # Write to same place as messages
 }
 
 SWITCHES = ('noscan', 'robot', 'decrypt')
@@ -55,10 +57,15 @@ class MakeMKVThread(QtCore.QThread):
 
     """
 
-    # Path of the output file/directory
+    # Path of the output file/directory; is dev device if disc scan failed
     FAILURE = QtCore.pyqtSignal(object)
     SUCCESS = QtCore.pyqtSignal(object)
     CANCEL = QtCore.pyqtSignal()
+    # First is title type, second is title text
+    PROGRESS_TITLE = QtCore.pyqtSignal(str, str)
+    # First is title progress, second is overall progress, third is maximum
+    # value for progress values
+    PROGRESS_VALUE = QtCore.pyqtSignal(int, int, int)
 
     def __init__(
         self,
@@ -93,7 +100,6 @@ class MakeMKVThread(QtCore.QThread):
         self._success = False
         self._backup_exists = False
 
-        self.started = Event()
         self.command = command
         self.source = self._parse_source(opts)
         self.title = title
@@ -207,20 +213,6 @@ class MakeMKVThread(QtCore.QThread):
             return self.proc.returncode
         return None
 
-    @property
-    def stdout(self):
-        if self.proc is None:
-            return None
-
-        return self.proc.stdout
-
-    @property
-    def stderr(self):
-        if self.proc is None:
-            return None
-
-        return self.proc.stderr
-
     def makemkvcon(self):
         """
         Run the makemkvcon command
@@ -265,14 +257,70 @@ class MakeMKVThread(QtCore.QThread):
             cmd,
             universal_newlines=True,
             stdout=PIPE,
-            stderr=PIPE,
+            stderr=STDOUT,
         )
-        self.started.set()
 
     def run(self):
         """Method to run in thread"""
 
         pass
+
+    def read_output(self) -> None:
+        """
+        Parse all output from the process and wait for it to finish
+
+        Lines that can't be parsed are skipped, as the last line may be cut
+        short if the process is stopped while writing.
+
+        """
+
+        if self.proc is None:
+            return
+
+        with self.proc:  # Closes the pipe and waits for process to finish
+            for line in self.proc.stdout:
+                line = line.rstrip()
+                try:
+                    if line.startswith(PROGRESS_MSG):
+                        self.parse_progress(line)
+                    else:
+                        self.parse_line(line)
+                except ValueError as err:
+                    self.log.warning(
+                        "%s - Failed to parse line '%s': %s",
+                        self.source[1],
+                        line,
+                        err,
+                    )
+
+    def parse_progress(self, line: str) -> None:
+        """
+        Parse progress message and emit signal to update progress
+
+        Arguments:
+            line (str): Progress message from makemkvcon
+
+        """
+
+        mtype, vals = line.split(':', 1)
+        if mtype == 'PRGV':
+            current, total, maximum = map(int, vals.split(','))
+            self.PROGRESS_VALUE.emit(current, total, maximum)
+            return
+
+        _, _, text = vals.split(',', 2)
+        self.PROGRESS_TITLE.emit(mtype, text.strip('"'))
+
+    def parse_line(self, line: str) -> None:
+        """
+        Parse any line that is not a progress message
+
+        Arguments:
+            line (str): Line of output from makemkvcon
+
+        """
+
+        self.check_result(line)
 
     def check_result(self, line: str) -> str:
 
@@ -311,7 +359,7 @@ class MakeMKVRip(MakeMKVThread):
     FINISHED = QtCore.pyqtSignal(object)
     EJECT_DISC = QtCore.pyqtSignal()
 
-    def __init__(self, command: str, pipe: str | None = None, **kwargs):
+    def __init__(self, command: str, **kwargs):
         kwargs = {
             **DEFAULT_KWARGS,
             **kwargs,
@@ -321,26 +369,32 @@ class MakeMKVRip(MakeMKVThread):
 
         self._result = None
 
-        self.pipe = pipe or 'stderr'
-
     @property
     def result(self):
         return self._result
 
-    def monitor_proc(self):
+    def connect_progress(self, progress, source: Path) -> None:
+        """
+        Send progress of this thread to the main progress widget
 
-        if self.proc is None:
-            return
+        Arguments:
+            progress: Main progress widget
+            source (Path): The disc or backup that the progress is for
 
-        for line in iter(self.stdout.readline, ''):
-            self.log.debug(
-                "%s - %s",
-                self.source[1],
-                line.rstrip(),
-            )
-            self.check_result(line)
-        self.proc.wait()
-        self.proc.communicate()
+        """
+
+        self.PROGRESS_TITLE.connect(
+            partial(progress.MKV_PROGRESS_TITLE.emit, source)
+        )
+        self.PROGRESS_VALUE.connect(
+            partial(progress.MKV_PROGRESS_VALUE.emit, source)
+        )
+
+    def parse_line(self, line: str) -> None:
+        """Log line and check it for the result of the rip"""
+
+        self.log.debug("%s - %s", self.source[1], line)
+        super().parse_line(line)
 
 
 class MakeMKVInfo(MakeMKVThread):
@@ -386,26 +440,24 @@ class MakeMKVInfo(MakeMKVThread):
         and iterate over the output from the command
         line by line, parsing each line.
 
-        Message lines are put on a Queue() object so
+        Messages and progress are sent using signals so
         that GUI is updated as scanning disc.
         Title/stream information is parsed and appended
         to a dictionary for later use.
 
         """
 
-        # Start scanning disc
-        self.makemkvcon()
-
-        self.log.debug("%s - Streaming data from stdout", self.dev)
-        for line in iter(self.stdout.readline, ''):
-            self.parse_line(line)
-            self.check_result(line)
-
-        self.proc.wait()
-        self.proc.communicate()
+        try:
+            self.makemkvcon()  # Start scanning disc
+            self.read_output()
+        except Exception as err:
+            self.log.exception("%s - Failed to scan disc: %s", self.dev, err)
+            self.FAILURE.emit(self.dev)
 
     def parse_line(self, line: str) -> None:
         """Parse lines from makemkvcon"""
+
+        super().parse_line(line)
 
         infoType, *data = line.strip().split(':')
         data = ':'.join(data)

@@ -3,6 +3,7 @@ Base class for tests that need a disc
 
 """
 
+import gc
 import json
 import os
 import signal
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtWidgets, sip
 
 import automakemkv
 from automakemkv import SETTINGS, disc_hash, ripper, utils
@@ -145,6 +146,8 @@ class DiscCase(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.assertEqual(self.errors, [])
+        # Threads must not be left behind when done with a disc
+        self.assertEqual(self.threads(), [])
 
     def patch(self, *patches: Any) -> None:
         """Start patches, which are stopped at the end of the test"""
@@ -167,6 +170,18 @@ class DiscCase(unittest.TestCase):
             dialog.done(0)
 
         return exec_
+
+    @staticmethod
+    def threads() -> list[QtCore.QThread]:
+        """Get all threads that are running"""
+
+        return [
+            obj
+            for obj in gc.get_objects()
+            if isinstance(obj, QtCore.QThread)
+            and not sip.isdeleted(obj)
+            and obj.isRunning()
+        ]
 
     def wait_for(self, check: Callable, what: str) -> Any:
         """

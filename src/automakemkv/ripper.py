@@ -4,7 +4,7 @@ Utilities for ripping titles
 """
 
 import logging
-import time
+import re
 import copy
 import shutil
 import subprocess
@@ -29,6 +29,7 @@ STREAM_DIR = ('BDMV', 'STREAM')
 STREAM_EXT = '.m2ts'
 BACKUP_FILE = 'image.iso'
 BUFFER_SIZE = 2**20 * 25
+PROGRESS_REG = re.compile(r'Progress:\s*(\d+)%')  # From mkvmerge
 
 MAKEMKV_SETTINGS = utils.load_makemkv_settings()
 
@@ -763,6 +764,7 @@ class RipTitle(makemkv.MakeMKVRip):
         self.fname = fname
         self.info = info
         self.progress = progress
+        self.connect_progress(progress, self.dev)
         self.progress.MKV_ADD_DISC.emit(self.dev, info, False)
 
     def run(self):
@@ -787,18 +789,10 @@ class RipTitle(makemkv.MakeMKVRip):
     def rip(self):
 
         self.log.info("[%s - %s] Ripping rip title", self.dev, self.title)
-        self.makemkvcon()  # Start process for rip/extract
-
-        # Set up a progress widget
         self.progress.MKV_CUR_TRACK.emit(self.dev, self.title)
-        self.progress.MKV_NEW_PROCESS.emit(
-            self.dev,
-            self.proc,
-            self.pipe,
-        )
 
-        # Wait for process to finish
-        self.monitor_proc()
+        self.makemkvcon()  # Start process for rip/extract
+        self.read_output()  # Wait for process to finish
 
         # Eject the disc
         self.EJECT_DISC.emit()
@@ -897,6 +891,7 @@ class RipDisc(makemkv.MakeMKVRip):
 
         self._eject = eject
         self.progress = progress
+        self.connect_progress(progress, self.dev)
         self.progress.MKV_ADD_DISC.emit(self.dev, info, True)
 
     def run(self):
@@ -945,16 +940,11 @@ class RipDisc(makemkv.MakeMKVRip):
 
         # Start process for backup
         self.makemkvcon()
+        if self.proc is None:
+            self.log.error("%s - Backup did not start", self.dev)
+            return False
 
-        # Need option for full disc
-        self.progress.MKV_NEW_PROCESS.emit(
-            self.dev,
-            self.proc,
-            self.pipe,
-        )
-
-        # Wait for process to finish
-        self.monitor_proc()
+        self.read_output()  # Wait for process to finish
 
         # Eject the disc if _eject set
         if self._eject:
@@ -1006,6 +996,7 @@ class ExtractFromDVD(makemkv.MakeMKVRip):
         self.src = src
         self.paths = paths
         self.progress = progress
+        self.connect_progress(progress, self.src)
 
     def run(self):
         """Run in thread"""
@@ -1046,14 +1037,7 @@ class ExtractFromDVD(makemkv.MakeMKVRip):
 
         # Start the extract process
         self.makemkvcon()
-
-        self.progress.MKV_NEW_PROCESS.emit(
-            self.src,
-            self.proc,
-            self.pipe,
-        )
-
-        self.monitor_proc()  # Wait for process to finish
+        self.read_output()  # Wait for process to finish
 
         # Get base name of the source file and then get all files in the
         # output directory that are NOT then source file
@@ -1246,19 +1230,8 @@ class ExtractFromBluRay(QtCore.QThread):
             cmd.extend(lang_opts)
         cmd.append(str(title_src))
 
-        self.log.debug("%s - Running command: %s", self.src, cmd)
-        self.proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            universal_newlines=True,
-        )
-
         # Set current track on progress
         self.progress.MKV_CUR_TRACK.emit(self.src, self.title)
-        self.progress.MKV_NEW_PROCESS.emit(self.src, self.proc, 'stdout')
-
-        # A sleep to wait for signals to be set up
-        time.sleep(0.5)
 
         # Set the track progress title (PRGC) and the overall progress
         # title (PRGT); codes are from MakeMKV
@@ -1269,8 +1242,16 @@ class ExtractFromBluRay(QtCore.QThread):
             self.src, 'PRGT', 'Progress',
         )
 
-        # Wait for process (mkvmerge) to finish
-        self.proc.wait()
+        self.log.debug("%s - Running command: %s", self.src, cmd)
+        self.proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            # Also splits progress updates, which end with '\r'
+            universal_newlines=True,
+        )
+        with self.proc:  # Closes the pipe and waits for process to finish
+            for line in self.proc.stdout:
+                self.parse_line(line.rstrip())
 
         if self.proc.returncode != 0:
             try:
@@ -1294,6 +1275,31 @@ class ExtractFromBluRay(QtCore.QThread):
             return False
 
         return True
+
+    def parse_line(self, line: str) -> None:
+        """
+        Parse line from mkvmerge
+
+        Extracting is the first half of the overall progress, as the file still
+        has to be moved to its final location.
+
+        Arguments:
+            line (str): Line of output from mkvmerge
+
+        """
+
+        match = PROGRESS_REG.match(line)
+        if match is None:
+            self.log.debug("%s - %s", self.src, line)
+            return
+
+        percent = int(match.group(1))
+        self.progress.MKV_PROGRESS_VALUE.emit(
+            self.src,
+            percent,
+            percent // 2,
+            100,
+        )
 
     def move_file(self, src_f: Path, dst_f: Path) -> None:
         """

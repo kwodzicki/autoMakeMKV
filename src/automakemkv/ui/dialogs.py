@@ -192,7 +192,7 @@ class DiscHashFailure(MyQDialog):
 
     """
 
-    def __init__(self, device: str, mnt: str, name: str = NAME):
+    def __init__(self, device: Path, mnt: Path | None, name: str = NAME):
         super().__init__()
 
         self._name = name
@@ -219,7 +219,7 @@ class RipFailure(MyQDialog):
 
     """
 
-    def __init__(self, device: str, fname: str, name: str = NAME):
+    def __init__(self, device: Path, fname: Path, name: str = NAME):
         super().__init__()
 
         self._name = name
@@ -246,7 +246,7 @@ class RipSuccess(MyQDialog):
 
     """
 
-    def __init__(self, device: str, fname: str, name: str = NAME):
+    def __init__(self, device: Path, fname: Path, name: str = NAME):
         super().__init__(
             timeout=30,
             timeout_code=0,

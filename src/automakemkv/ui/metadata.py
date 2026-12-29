@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 
 from PyQt5 import QtWidgets
 from PyQt5 import QtCore
@@ -27,9 +28,9 @@ class DiscMetadataEditor(dialogs.MyQDialog):
 
     def __init__(
         self,
-        dev: str,
+        dev: Path,
         hashid: str,
-        dbdir: str,
+        dbdir: Path,
         *args,
         discInfo: dict | None = None,
         titles: dict | None = None,
@@ -161,8 +162,8 @@ class DiscMetadataEditor(dialogs.MyQDialog):
             return self._titles
         return self.loadDisc.titles
 
-    @QtCore.pyqtSlot(str)
-    def load_failed(self, device: str):
+    @QtCore.pyqtSlot(object)
+    def load_failed(self, device: Path):
 
         dialog = dialogs.RipFailed(device)
         dialog.exec_()
@@ -488,7 +489,7 @@ class ExistingDiscOptions(dialogs.MyQDialog):
 
     def __init__(
         self,
-        dev: str,
+        dev: Path,
         info: dict,
         convention: str,
         extras: bool,

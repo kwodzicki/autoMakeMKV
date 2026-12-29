@@ -39,15 +39,16 @@ class DiscHandler(QtCore.QObject):
 
     """
 
-    # String object is path of the output file to be created
-    FAILURE = QtCore.pyqtSignal(str)
-    SUCCESS = QtCore.pyqtSignal(str)
+    # Path of the output file to be created
+    FAILURE = QtCore.pyqtSignal(object)
+    SUCCESS = QtCore.pyqtSignal(object)
 
     FINISHED = QtCore.pyqtSignal()
     EJECT_DISC = QtCore.pyqtSignal()
 
     DISC_METADATA_DIALOG = QtCore.pyqtSignal(bool)
-    EXTRACT_TITLE = QtCore.pyqtSignal(str)
+    # Path of the previous output file, or None if first title
+    EXTRACT_TITLE = QtCore.pyqtSignal(object)
 
     def __init__(
         self,
@@ -59,8 +60,8 @@ class DiscHandler(QtCore.QObject):
     ):
         """
         Arguments:
-            dev (str): Dev device
-            root (str) : Location of the 'by-uuid' directory
+            dev (Path): Dev device
+            root (Path) : Location of the 'by-uuid' directory
                 where discs are mounted. This is used to
                 get the unique ID of the disc.
 
@@ -185,8 +186,8 @@ class DiscHandler(QtCore.QObject):
             self.extractor.wait()
             self.extractor = None
 
-    @QtCore.pyqtSlot(str)
-    def cancel(self, dev: str):
+    @QtCore.pyqtSlot(object)
+    def cancel(self, dev: Path):
         """
         Kill/close all objects
 
@@ -211,8 +212,8 @@ class DiscHandler(QtCore.QObject):
             self.log.debug("%s - Cancelling extractor", dev)
             self.extractor.CANCEL.emit()
 
-    @QtCore.pyqtSlot(str)
-    def found_mount_point(self, mnt: str) -> None:
+    @QtCore.pyqtSlot(object)
+    def found_mount_point(self, mnt: Path | None) -> None:
         """
         Callback for mount point found
 
@@ -227,19 +228,21 @@ class DiscHandler(QtCore.QObject):
         calling this method to set up a DiscHash lookup.
 
         Arguments:
-            mnt (str): The mount point of the disc. If no mount point
-                determined, this will be an empty string
+            mnt (Path | None): The mount point of the disc. If no mount
+                point determined, this will be None
 
         """
 
-        # Clean up the thread object for mount point lookup
+        # Clean up the thread object for mount point lookup. The thread may
+        # still be returning from run(), and deleting a running thread aborts
+        self.dev_to_mnt.wait()  # Should be quick
         self.dev_to_mnt.deleteLater()
         self.dev_to_mnt = None
 
         # We compute disc hash in thread to keep the GUI alive.
         # When finished will trigger the disc_lookup method,
         # passing in the disc hash
-        self.mnt = None if mnt == '' else Path(mnt)
+        self.mnt = mnt
         self.disc_hasher = disc_hash.DiscHasher(self.mnt)
         self.disc_hasher.FINISHED.connect(self.disc_lookup)
         self.disc_hasher.start()
@@ -342,13 +345,13 @@ class DiscHandler(QtCore.QObject):
         # If we want to backup, then reopen metadata for tagging
         if result == metadata.BACKUP_THEN_TAG:
             self._backup = True
+            self._delay_eject = True
             output = self.tmpdir / BACKUP_FILE
             if self.use_existing_backup(output):
-                # If using existing, then call method and then return
-                self.rip_finished(output)
+                # If using existing, then go straight to tagging
+                self.backup_then_tag(output)
                 return
 
-            self._delay_eject = True
             self.ripper = RipDisc(
                 self.dev,
                 self.info,
@@ -397,15 +400,16 @@ class DiscHandler(QtCore.QObject):
         )
         self.metadata.FINISHED.connect(self.existing_disc)
 
-    @QtCore.pyqtSlot(str)
-    def backup_then_tag(self, backup_path: str):
+    @QtCore.pyqtSlot(object)
+    def backup_then_tag(self, backup_path: Path):
         """
         Arguments:
-            backup_path (str): Path to the disc backup
+            backup_path (Path): Path to the disc backup
 
         """
 
-        success = self.ripper.result
+        # There is no ripper when using an existing backup
+        success = self.ripper is None or self.ripper.result
         self.progress.MKV_REMOVE_DISC.emit(self.dev)
         if not success:
             self.log.warning("Backup failed, not opening metadata window!")
@@ -559,8 +563,8 @@ class DiscHandler(QtCore.QObject):
         # Start the thread
         self.ripper.start()
 
-    @QtCore.pyqtSlot(str)
-    def rip_finished(self, backup_path: str) -> None:
+    @QtCore.pyqtSlot(object)
+    def rip_finished(self, backup_path: Path) -> None:
         """
         Handle cleanup/title extraction after rip
 
@@ -570,7 +574,7 @@ class DiscHandler(QtCore.QObject):
         extractor instance and get that started.
 
         Arguments:
-            backup_path (str): Full path to the backup of the disc to extract
+            backup_path (Path): Full path to the backup of the disc to extract
                 titles from
 
         """
@@ -587,8 +591,14 @@ class DiscHandler(QtCore.QObject):
                 self.FINISHED.emit()
             else:
                 self.backup_path = backup_path
-                self.progress.MKV_ADD_DISC.emit(backup_path, self.info, False)
-                self.EXTRACT_TITLE.emit('')
+                # Only show progress if there are titles to extract
+                if self._npaths > 0:
+                    self.progress.MKV_ADD_DISC.emit(
+                        backup_path,
+                        self.info,
+                        False,
+                    )
+                self.EXTRACT_TITLE.emit(None)
 
         self.log.debug("%s - Cleaning up the ripper thread", self.dev)
 
@@ -609,8 +619,8 @@ class DiscHandler(QtCore.QObject):
             self.log.debug('%s - Running delayed eject', self.dev)
             self.EJECT_DISC.emit()
 
-    @QtCore.pyqtSlot(str)
-    def extract_title(self, previous_output: str) -> None:
+    @QtCore.pyqtSlot(object)
+    def extract_title(self, previous_output: Path | None) -> None:
         """
         Handle title extraction from backup
 
@@ -623,9 +633,9 @@ class DiscHandler(QtCore.QObject):
         retrigger this method to extract the next one.
 
         Arguments:
-            previous_output (str): Full path of output file from previous
-                rip or extraction. This is not used except for callback
-                from full disc rip
+            previous_output (Path | None): Full path of output file from
+                previous extraction. This is None when called after the full
+                disc rip, as no titles have been extracted yet
 
         """
 
@@ -634,7 +644,7 @@ class DiscHandler(QtCore.QObject):
             self.extractor.wait()
             self.extractor.deleteLater()
 
-        if previous_output != '':
+        if previous_output is not None:
             self._nfail += not previous_output.exists()
 
         # If there are still titles to extract (paths left) AND we have
@@ -670,6 +680,12 @@ class DiscHandler(QtCore.QObject):
         if self._nfail > 0:
             self.log.warning(
                 "%s - Extraction(s) failed, leaving temporary directory: %s",
+                self.dev,
+                self.tmpdir,
+            )
+        elif self._npaths == 0:
+            self.log.warning(
+                "%s - No titles requested, leaving temporary directory: %s",
                 self.dev,
                 self.tmpdir,
             )
@@ -712,10 +728,10 @@ class RipTitle(makemkv.MakeMKVRip):
 
     def __init__(
         self,
-        dev: str,
+        dev: Path,
         title: str,
         info: dict,
-        fname: str,
+        fname: Path,
         tmpdir: Path,
         progress,
     ):
@@ -730,7 +746,7 @@ class RipTitle(makemkv.MakeMKVRip):
             output (str) : Name of the output file
             info (dict): Info about tracks on the disc; needed
                 for progress window
-            fname (str): Output file name for the title
+            fname (Path): Output file name for the title
 
         Returns:
             bool : True if ripped, False otherwise
@@ -852,9 +868,9 @@ class RipDisc(makemkv.MakeMKVRip):
 
     def __init__(
         self,
-        dev: str,
+        dev: Path,
         info: dict,
-        output: str,
+        output: Path,
         progress,
         eject: bool = True,
     ):
@@ -865,9 +881,9 @@ class RipDisc(makemkv.MakeMKVRip):
         a specific output file.
 
         Arguments:
-            dev (str) : Path of disc to backup
+            dev (Path) : Path of disc to backup
             info (dict): Inforamtion about disc
-            tmpdir (str): Directory to backup to
+            output (Path): File or directory to backup to
             progress (str): Main progress widget
 
         """
@@ -966,12 +982,12 @@ class ExtractFromDVD(makemkv.MakeMKVRip):
 
     """
 
-    def __init__(self, src: str, paths: dict, tmpdir: Path, progress):
+    def __init__(self, src: Path, paths: dict, tmpdir: Path, progress):
         """
         Extract a given title from a DVD backup
 
         Arguments:
-            src (str): Path to DVD backup iso
+            src (Path): Path to DVD backup iso
             paths (dict): Dictionary with keys indicating title to extract
                 and values file to extract/move to
             tmpdir (Path): Temporary directory to extract titles to
@@ -1012,7 +1028,7 @@ class ExtractFromDVD(makemkv.MakeMKVRip):
 
         self.FINISHED.emit(output)
 
-    def extract(self, output: str) -> bool | None:
+    def extract(self, output: Path) -> bool | None:
         self.log.debug('%s - Running extract title', self.src)
 
         # Get output path for file
@@ -1090,10 +1106,11 @@ class ExtractFromBluRay(QtCore.QThread):
 
     """
 
-    FAILURE = QtCore.pyqtSignal(str)
+    # Path of the output file
+    FAILURE = QtCore.pyqtSignal(object)
     CANCEL = QtCore.pyqtSignal()
-    SUCCESS = QtCore.pyqtSignal(str)
-    FINISHED = QtCore.pyqtSignal(str)
+    SUCCESS = QtCore.pyqtSignal(object)
+    FINISHED = QtCore.pyqtSignal(object)
 
     def __init__(self, src: Path, paths: dict, info: dict, progress):
         """
@@ -1112,7 +1129,7 @@ class ExtractFromBluRay(QtCore.QThread):
 
         Argumnets:
             paths (dict): Title numbers and output files to rip
-            src (str): Source location of the backup directory
+            src (Path): Source location of the backup directory
 
         Returns:
             None
@@ -1278,7 +1295,7 @@ class ExtractFromBluRay(QtCore.QThread):
 
         return True
 
-    def move_file(self, src_f: str, dst_f: str) -> None:
+    def move_file(self, src_f: Path, dst_f: Path) -> None:
         """
         Move file instantly to new name
 
@@ -1293,7 +1310,7 @@ class ExtractFromBluRay(QtCore.QThread):
         src_f.replace(dst_f)
         self.progress.MKV_PROGRESS_VALUE.emit(self.src, 100, 100, 100)
 
-    def copy_file(self, src_f: str, dst_f: str) -> None:
+    def copy_file(self, src_f: Path, dst_f: Path) -> None:
         """
         Copy file, with progress, to new name
 

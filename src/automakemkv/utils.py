@@ -40,7 +40,8 @@ def get_discid(discDev: Path, root: Path = UUID_ROOT, **kwargs) -> str | None:
 
 class DevToMount(QtCore.QThread):
 
-    FINISHED = QtCore.pyqtSignal(str)
+    # Path of the mount point, or None if not found
+    FINISHED = QtCore.pyqtSignal(object)
 
     def __init__(
         self,
@@ -56,12 +57,9 @@ class DevToMount(QtCore.QThread):
         self.uname = os.getlogin()
 
     def run(self):
-        mnt = self.get_mount()
-        if mnt is None:
-            mnt = ''
-        self.FINISHED.emit(mnt)
+        self.FINISHED.emit(self.get_mount())
 
-    def get_mount(self) -> str | None:
+    def get_mount(self) -> Path | None:
 
         if sys.platform.startswith('win'):
             return self.dev
@@ -78,14 +76,14 @@ class DevToMount(QtCore.QThread):
             path = self.iter_items()
             if path is not None:
                 self.log.debug("%s - Found path: %s", self.dev, path)
-                return str(path)
+                return path
 
             time.sleep(3.0)
 
         self.log.debug("%s - Failed to find mount point", self.dev)
         return None
 
-    def iter_items(self) -> str | None:
+    def iter_items(self) -> Path | None:
 
         # Iterate over all items in the root dir
         try:

@@ -4,6 +4,7 @@ Utilities for ripping titles
 """
 
 import logging
+from pathlib import Path
 
 import win32con
 import win32api
@@ -96,7 +97,7 @@ class Watchdog(BaseWatchdog):
                 self.log.debug("%s - Is audio disc; ignoring", dev)
                 continue
 
-            self.HANDLE_INSERT.emit(dev)
+            self.HANDLE_INSERT.emit(Path(dev))
 
     def _mask_to_letters(self, mask):
         return [

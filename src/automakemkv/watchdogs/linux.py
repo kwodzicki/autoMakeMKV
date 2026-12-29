@@ -4,6 +4,7 @@ Utilities for ripping titles
 """
 
 import logging
+from pathlib import Path
 
 import pyudev
 
@@ -108,4 +109,4 @@ class Watchdog(BaseWatchdog):
                 continue
 
             self.log.debug("%s - Finished mounting", dev)
-            self.HANDLE_INSERT.emit(dev)
+            self.HANDLE_INSERT.emit(Path(dev))

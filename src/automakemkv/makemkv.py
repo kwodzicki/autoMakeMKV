@@ -55,9 +55,9 @@ class MakeMKVThread(QtCore.QThread):
 
     """
 
-    # Send the dev device that failed and the info about disc
-    FAILURE = QtCore.pyqtSignal(str)
-    SUCCESS = QtCore.pyqtSignal(str)
+    # Path of the output file/directory
+    FAILURE = QtCore.pyqtSignal(object)
+    SUCCESS = QtCore.pyqtSignal(object)
     CANCEL = QtCore.pyqtSignal()
 
     def __init__(
@@ -296,6 +296,9 @@ class MakeMKVThread(QtCore.QThread):
     @QtCore.pyqtSlot()
     def cancel(self):
         """Kill the MakeMKV Process"""
+        if self.source is None:  # Never started, so nothing to kill
+            return
+
         self.log.info('%s - Cancel request', self.source[1])
         if self.proc:
             self.log.info('%s - Killing process', self.source[1])
@@ -304,7 +307,8 @@ class MakeMKVThread(QtCore.QThread):
 
 class MakeMKVRip(MakeMKVThread):
 
-    FINISHED = QtCore.pyqtSignal(str)
+    # Path of the output file/directory
+    FINISHED = QtCore.pyqtSignal(object)
     EJECT_DISC = QtCore.pyqtSignal()
 
     def __init__(self, command: str, pipe: str | None = None, **kwargs):
@@ -354,7 +358,7 @@ class MakeMKVInfo(MakeMKVThread):
         self,
         dev: Path,
         discid: str,
-        dbdir: str | None = None,
+        dbdir: Path | None = None,
         **kwargs,
     ):
         kwargs = {

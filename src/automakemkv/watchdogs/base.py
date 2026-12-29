@@ -34,8 +34,9 @@ class BaseWatchdog(QtCore.QThread):
 
     """
 
-    HANDLE_INSERT = QtCore.pyqtSignal(str)
-    HANDLE_EJECT = QtCore.pyqtSignal(str)
+    # Path of the dev device
+    HANDLE_INSERT = QtCore.pyqtSignal(object)
+    HANDLE_EJECT = QtCore.pyqtSignal(object)
     EJECT_DISC = QtCore.pyqtSignal()
 
     def __init__(
@@ -62,8 +63,8 @@ class BaseWatchdog(QtCore.QThread):
     def quit(self, *args, **kwargs):
         RUNNING.set()
 
-    @QtCore.pyqtSlot(str)
-    def rip_failure(self, fname: str):
+    @QtCore.pyqtSlot(object)
+    def rip_failure(self, fname: Path):
 
         sender = self.sender()
         sender.wait()  # Wait for thread to finish
@@ -80,8 +81,8 @@ class BaseWatchdog(QtCore.QThread):
             self._failure.remove(obj)
         obj.deleteLater()
 
-    @QtCore.pyqtSlot(str)
-    def rip_success(self, fname: str):
+    @QtCore.pyqtSlot(object)
+    def rip_success(self, fname: Path):
         """
         Display dialog to signal failed rip
 
@@ -129,7 +130,7 @@ class BaseWatchdog(QtCore.QThread):
     def handle_insert(self, dev: Path):
 
         obj = ripper.DiscHandler(
-            Path(dev),
+            dev,
             self.root,
             self.progress,
             cleanup=self._cleanup,

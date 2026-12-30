@@ -49,6 +49,7 @@ class DiscHandler(QtCore.QObject):
 
     FINISHED = QtCore.pyqtSignal()
     EJECT_DISC = QtCore.pyqtSignal()
+    IDENTIFIED = QtCore.pyqtSignal()  # Hash of the disc is known, or failed
 
     DISC_METADATA_DIALOG = QtCore.pyqtSignal(bool)
     # Path of the previous output file, or None if first title
@@ -87,6 +88,9 @@ class DiscHandler(QtCore.QObject):
         self._npaths = 0
         self._nfail = 0
 
+        # False once the disc is out of the drive. The drive must not be used
+        # after that, as there may be a different disc in it
+        self.has_disc = True
         self.is_bluray = False
         self.backup_path = None
         self.mnt = None
@@ -101,6 +105,7 @@ class DiscHandler(QtCore.QObject):
         self.disc_hasher = None
         self.options = None
         self.metadata = None
+        self.question = None  # About an existing backup
         self.ripper = None
         self.extractor = None
 
@@ -215,6 +220,81 @@ class DiscHandler(QtCore.QObject):
                 return backup
         return None
 
+    @property
+    def waiting(self) -> bool:
+        """If waiting for the user to decide what to do with a disc"""
+
+        if self.backup_path is not None:  # Disc is not needed
+            return False
+        if self.metadata is not None:
+            return not self.metadata.closing
+        return self.options is not None or self.question is not None
+
+    def disc_removed(self) -> None:
+        """Turn off everything that needs the disc, as it is now gone"""
+
+        if not self.has_disc:
+            return
+
+        self.has_disc = False
+        if not self.waiting:
+            return
+
+        if self.metadata is not None and self.metadata.scanning:
+            # Scan can not finish, so there is nothing to tag
+            self.metadata.done(metadata.IGNORE)
+            return
+
+        for window in (self.options, self.metadata, self.question):
+            if window is not None:
+                window.set_disc(False)
+
+    def disc_returned(self) -> None:
+        """Continue with the disc, as it was put back in the drive"""
+
+        self.log.info("%s - Disc was put back in the drive", self.dev)
+        self.has_disc = True
+        for window in (self.options, self.metadata, self.question):
+            if window is not None:
+                window.set_disc(True)
+
+    def disc_replaced(self) -> None:
+        """Close windows that are of no use with another disc in the drive"""
+
+        self.log.info("%s - Different disc in the drive", self.dev)
+        if self.options is not None:
+            self.options.done(metadata.IGNORE)
+        elif self.metadata is not None:
+            self.metadata.disc_replaced()
+
+    def check_disc(self) -> bool:
+        """
+        Check that can use the disc; must be done before using the drive
+
+        Returns:
+            bool: True if can use the disc. If False, then there is nothing
+                left to do and the handler is finished
+
+        """
+
+        if self.has_disc:
+            return True
+
+        self.log.info("%s - Disc is not available, ignoring", self.dev)
+        self.FINISHED.emit()
+        return False
+
+    @QtCore.pyqtSlot()
+    def eject(self) -> None:
+        """Eject the disc, but never one that belongs to another handler"""
+
+        if not self.has_disc:
+            self.log.debug("%s - Disc is already out, not ejecting", self.dev)
+            return
+
+        self.has_disc = False
+        self.EJECT_DISC.emit()
+
     def isRunning(self):
         """
         Check if is running
@@ -248,7 +328,9 @@ class DiscHandler(QtCore.QObject):
 
         # Must be before asking, as other discs are handled while waiting
         self.claim_tmpdir(backup.parent)
-        result = BackupExists(backup, single=single).exec_()
+        self.question = BackupExists(backup, single=single)
+        result = self.question.exec_()
+        self.question = None
         if result == BackupExists.USE_DISC and single:
             self.release_tmpdir()  # Not replacing the backup, so not needed
         return result
@@ -281,6 +363,10 @@ class DiscHandler(QtCore.QObject):
         """
 
         if dev != (self.backup_path or self.dev):
+            return
+
+        # Nothing to cancel, so this is for another disc that is in the drive
+        if self.waiting:
             return
 
         self._cancelled = True
@@ -349,6 +435,12 @@ class DiscHandler(QtCore.QObject):
         self.is_bluray = is_bluray
         # If hash is an emtpy string, then ensure that attribute is None
         self.hashid = hashid if hashid != '' else None
+
+        # If another handler was waiting for this disc, then it takes the disc
+        if self.has_disc:
+            self.IDENTIFIED.emit()
+        if not self.check_disc():
+            return
 
         if self.hashid is None:
             self.log.info(
@@ -419,7 +511,7 @@ class DiscHandler(QtCore.QObject):
         # Data already saved to disc by the metadata editor
         if result == metadata.SAVE:
             self.log.info("%s - Requested metadata save and eject", self.dev)
-            self.EJECT_DISC.emit()
+            self.eject()
             self.FINISHED.emit()
             return
 
@@ -438,6 +530,9 @@ class DiscHandler(QtCore.QObject):
                 self.backup_then_tag(self.tmpdir / BACKUP_FILE)
                 return
 
+            if not self.check_disc():
+                return
+
             if self.tmpdir is None:
                 self.claim_tmpdir(self.new_tmpdir())
 
@@ -450,7 +545,7 @@ class DiscHandler(QtCore.QObject):
             )
             self.ripper.FAILURE.connect(self.FAILURE.emit)
             self.ripper.SUCCESS.connect(self.SUCCESS.emit)
-            self.ripper.EJECT_DISC.connect(self.EJECT_DISC.emit)
+            self.ripper.EJECT_DISC.connect(self.eject)
             self.ripper.FINISHED.connect(self.backup_then_tag)
             self.ripper.start()
             return
@@ -478,6 +573,9 @@ class DiscHandler(QtCore.QObject):
     @QtCore.pyqtSlot(bool)
     def disc_metadata_dialog(self, load_existing: bool = False):
 
+        if not self.check_disc():
+            return
+
         # Open dics metadata GUI and register "callback" for when closes
         self.metadata = metadata.DiscMetadataEditor(
             self.dev,
@@ -495,10 +593,7 @@ class DiscHandler(QtCore.QObject):
 
         """
 
-        # There is no ripper when using an existing backup
-        success = self.ripper is None or self.ripper.result
-        self.progress.MKV_REMOVE_DISC.emit(self.dev)
-        if not success:
+        if not self.clean_ripper():
             self.log.warning("Backup failed, not opening metadata window!")
             self.FINISHED.emit()
             return
@@ -617,8 +712,11 @@ class DiscHandler(QtCore.QObject):
             return
 
         if choice == BackupExists.USE_EXISTING:
-            self.EJECT_DISC.emit()
+            self.eject()
             self.rip_finished(self.tmpdir / BACKUP_FILE)
+            return
+
+        if not self.check_disc():
             return
 
         self._backup = len(self.paths) > 1
@@ -656,11 +754,34 @@ class DiscHandler(QtCore.QObject):
         # These signals are the same for both rip types
         self.ripper.FAILURE.connect(self.FAILURE.emit)
         self.ripper.SUCCESS.connect(self.SUCCESS.emit)
-        self.ripper.EJECT_DISC.connect(self.EJECT_DISC.emit)
+        self.ripper.EJECT_DISC.connect(self.eject)
         self.ripper.FINISHED.connect(self.rip_finished)
 
         # Start the thread
         self.ripper.start()
+
+    def clean_ripper(self) -> bool:
+        """
+        Delete the ripper, if there is one, and its progress
+
+        There is no ripper when using an existing backup. The progress in that
+        case, if any, is for another disc in the drive.
+
+        Returns:
+            bool: False if the rip failed, True otherwise
+
+        """
+
+        if self.ripper is None:
+            return True
+
+        self.log.debug("%s - Cleaning up the ripper thread", self.dev)
+        self.ripper.wait()  # This "shouldn't" take too long
+        success = self.ripper.result
+        self.ripper.deleteLater()
+        self.ripper = None
+        self.progress.MKV_REMOVE_DISC.emit(self.dev)
+        return success
 
     @QtCore.pyqtSlot(object)
     def rip_finished(self, backup_path: Path) -> None:
@@ -678,15 +799,11 @@ class DiscHandler(QtCore.QObject):
 
         """
 
-        success = True
-        if self.ripper is not None:
-            self.ripper.wait()  # This "shouldn't" take too long
-            success = self.ripper.result
-
-        self.progress.MKV_REMOVE_DISC.emit(self.dev)
+        # If RipTitle instance, then we are done
+        single = isinstance(self.ripper, RipTitle)
+        success = self.clean_ripper()
         if success:
-            # If RipTitle instance, then we are done
-            if isinstance(self.ripper, RipTitle):
+            if single:
                 self.FINISHED.emit()
             else:
                 self.backup_path = backup_path
@@ -699,12 +816,6 @@ class DiscHandler(QtCore.QObject):
                     )
                 self.EXTRACT_TITLE.emit(None)
 
-        self.log.debug("%s - Cleaning up the ripper thread", self.dev)
-
-        if self.ripper is not None:
-            self.ripper.deleteLater()
-            self.ripper = None
-
         # IF failed, then emit FINISHED for cleanup
         if not success:
             try:
@@ -716,7 +827,7 @@ class DiscHandler(QtCore.QObject):
         # If eject was delayed, run eject now
         if self._delay_eject:
             self.log.debug('%s - Running delayed eject', self.dev)
-            self.EJECT_DISC.emit()
+            self.eject()
 
     @QtCore.pyqtSlot(object)
     def extract_title(self, previous_output: Path | None) -> None:

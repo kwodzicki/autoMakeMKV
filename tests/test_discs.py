@@ -15,7 +15,7 @@ from unittest import mock
 
 from PyQt5 import QtCore, QtTest, QtWidgets
 
-from automakemkv import MKVMERGE, SETTINGS, disc_hash, makemkv, ripper
+from automakemkv import MKVMERGE, SETTINGS, disc_hash, makemkv, ripper, utils
 from automakemkv.ui import metadata
 from automakemkv.watchdogs import RUNNING
 
@@ -838,6 +838,371 @@ class TestCloseWindow(DiscCase):
             self.finish(handler)
 
 
+def enabled(buttons: list[QtWidgets.QAbstractButton]) -> set[str]:
+    """Get text of all buttons that can be clicked"""
+
+    return {
+        button.text().replace('&&', 'and').replace('&', '')
+        for button in buttons
+        if button.isEnabled()
+    }
+
+
+class TestChangeDisc(DiscCase):
+    """Windows never use a disc that is not the one they were opened for"""
+
+    OPTIONS = {'Save', 'Open', 'Ignore', 'Wait'}
+    EDITOR = {'Save and Eject', 'Save and Rip', 'Backup Then Tag'}
+
+    def eject_disc(self, dev: Path) -> None:
+        """Take the disc out of the drive"""
+
+        self.watchdog.HANDLE_EJECT.emit(dev)
+
+    def replace(self, dev: Path, eject: bool = True) -> ripper.DiscHandler:
+        """
+        Put a different disc in the drive
+
+        Arguments:
+            dev (Path): Drive to put the disc in
+
+        Keyword arguments:
+            eject (bool): If not set, then drive does not report the eject
+
+        Returns:
+            DiscHandler: Handler for the new disc
+
+        """
+
+        if eject:
+            self.eject_disc(dev)
+        self.first_mount = self.mounts[dev]
+        self.mounts[dev] = self.mounts[self.disc(TITLES, num=1)]
+        return self.insert(dev)
+
+    def put_back(self, dev: Path) -> None:
+        """Put the same disc back in the drive and wait for its hash"""
+
+        self.finish(self.insert(dev))
+
+    def options(self, handler: ripper.DiscHandler) -> QtWidgets.QDialog:
+        """Wait for the options window"""
+
+        return self.wait_for(lambda: handler.options, 'options window')
+
+    def buttons(self, window: QtWidgets.QDialog) -> set[str]:
+        """Get text of all buttons that can be clicked in a window"""
+
+        if isinstance(window, metadata.ExistingDiscOptions):
+            return enabled(window.button_box.buttons())
+        return enabled([window.save_but, window.rip_but, window.backup_tag])
+
+    def rips(self) -> int:
+        """Get number of times that a disc was ripped or backed up"""
+
+        return self.calls(' mkv dev:') + self.calls(' backup ')
+
+    def backup_and_tag(self) -> metadata.DiscMetadataEditor:
+        """Insert disc, back it up, and wait for it to be tagged"""
+
+        self.dev = self.disc()
+        self.first = self.insert(self.dev)
+        self.editor(self.first, TITLES).backup_then_tag()
+        self.wait_for(lambda: self.first.backup_path, 'backup')
+        return self.editor(self.first, TITLES)
+
+    def test_options_same_disc(self) -> None:
+        """Timer and buttons are only on while the disc is in the drive"""
+
+        dev = self.disc(TITLES)
+        handler = self.insert(dev)
+        options = self.options(handler)
+        text = options.timeout_label.text()
+        self.assertEqual(self.buttons(options), self.OPTIONS)
+
+        self.eject_disc(dev)
+        self.assertEqual(self.buttons(options), {'Ignore'})
+        self.assertFalse(options._timer.isActive())
+        self.assertNotEqual(options.timeout_label.text(), text)
+
+        self.put_back(dev)
+        self.assertEqual(self.watchdog._mounted, [handler])
+        self.assertIs(handler.options, options)
+        self.assertEqual(self.buttons(options), self.OPTIONS)
+        self.assertTrue(options._timer.isActive())
+        self.assertEqual(options.timeout_label.text(), text)
+
+        self.rip(handler)
+        self.finish(handler)
+        self.assertEqual(self.videos(), VIDEOS)
+        self.eject.assert_called_once()
+
+    def test_options_wait(self) -> None:
+        """Timer is not started again if user clicked wait"""
+
+        dev = self.disc(TITLES)
+        options = self.options(self.insert(dev))
+        for button in options.button_box.buttons():
+            if button.text() == 'Wait':
+                button.click()
+        self.eject_disc(dev)
+        self.put_back(dev)
+        self.assertFalse(options._timer.isActive())
+        self.assertEqual(options.timeout_label.text(), '')
+        options.done(metadata.IGNORE)
+
+    def test_options_ignore(self) -> None:
+        dev = self.disc(TITLES)
+        handler = self.insert(dev)
+        options = self.options(handler)
+        self.eject_disc(dev)
+        options.done(metadata.IGNORE)
+        self.finish(handler)
+
+    def options_new_disc(self, eject: bool) -> None:
+        """Window closes, and only the new disc is ripped"""
+
+        dev = self.disc({1: ''})
+        first = self.insert(dev)
+        self.options(first)
+        second = self.replace(dev, eject=eject)
+        self.finish(first)
+        self.assertEqual(self.rips(), 0)
+        self.rip(second)
+        self.finish(second)
+        self.assertEqual(self.rips(), 1)
+        self.assertEqual(self.videos(), VIDEOS)
+        self.eject.assert_called_once()
+
+    def test_options_new_disc(self) -> None:
+        self.options_new_disc(True)
+
+    def test_options_eject_not_reported(self) -> None:
+        self.options_new_disc(False)
+
+    def test_new_disc_without_hash(self) -> None:
+        self.patch(mock.patch.object(ripper, 'DiscHashFailure'))
+        dev = self.disc(TITLES)
+        first = self.insert(dev)
+        self.options(first)
+        self.eject_disc(dev)
+        self.mounts.clear()
+        with self.assertLogs('automakemkv', 'ERROR'):
+            self.finish(self.insert(dev))
+            self.finish(first)
+
+    def test_editor_same_disc(self) -> None:
+        """Tags are not lost and disc can be ripped once it is back"""
+
+        dev = self.disc()
+        handler = self.insert(dev)
+        editor = self.editor(handler, TITLES)
+        self.assertEqual(self.buttons(editor), self.EDITOR)
+        self.assertTrue(editor.notice.isHidden())
+
+        self.eject_disc(dev)
+        self.assertEqual(self.buttons(editor), {'Save'})
+        self.assertFalse(editor.notice.isHidden())
+
+        self.put_back(dev)
+        self.assertEqual(self.watchdog._mounted, [handler])
+        self.assertEqual(self.buttons(editor), self.EDITOR)
+        self.assertTrue(editor.notice.isHidden())
+
+        editor.save(rip=True)
+        self.rip(handler)
+        self.finish(handler)
+        self.assertEqual(self.videos(), VIDEOS)
+
+    def test_editor_new_disc(self) -> None:
+        """Tags can be saved, which does not eject the new disc"""
+
+        dev = self.disc()
+        first = self.insert(dev)
+        editor = self.editor(first, TITLES)
+        self.eject_disc(dev)
+        text = editor.notice.text()
+        second = self.replace(dev)
+        self.options(second).stop_timer()
+        self.assertTrue(editor.isVisible())
+        self.assertEqual(self.buttons(editor), {'Save'})
+        self.assertNotEqual(editor.notice.text(), text)
+
+        editor.save()
+        self.finish(first)
+        self.eject.assert_not_called()
+        self.assertTrue((self.dbdir / f'{first.hashid}.json').is_file())
+        self.assertIn(second, self.watchdog._mounted)
+        second.options.done(metadata.IGNORE)
+
+    def test_editor_first_disc_put_back(self) -> None:
+        """Disc is put back after ripping another one, which was cancelled"""
+
+        dev = self.disc()
+        first = self.insert(dev)
+        editor = self.editor(first, TITLES)
+        self.flag('hold_makemkvcon')
+        second = self.replace(dev)
+        self.rip(second)
+        self.wait_for(lambda: self.progress.get_widget(dev), 'progress')
+        self.progress.get_widget(dev).CANCEL.emit()
+        self.finish(second)
+        self.flag('hold_makemkvcon', False)
+        self.results.clear()
+        self.eject.reset_mock()
+
+        self.eject_disc(dev)
+        self.mounts[dev] = self.first_mount
+        self.put_back(dev)
+        self.assertEqual(self.buttons(editor), self.EDITOR)
+        editor.save(rip=True)
+        self.rip(first)
+        self.finish(first)
+        self.assertEqual(self.videos(), VIDEOS)
+        self.assertNotIn('failure', self.results)
+        self.eject.assert_called_once()
+
+    def test_eject_during_scan(self) -> None:
+        self.flag('hold_scan')
+        dev = self.disc()
+        handler = self.insert(dev)
+        editor = self.wait_for(lambda: handler.metadata, 'editor')
+        self.wait_for(lambda: self.calls(' info dev:'), 'scan')
+        # No titles to save yet, and window is closed if the disc is ejected
+        self.assertFalse(editor.action_save.isEnabled())
+        self.eject_disc(dev)
+        self.finish(handler)
+        self.assertIsNotNone(editor.loadDisc.proc.poll())
+        self.eject.assert_not_called()
+
+    def test_same_disc_while_scan_stops(self) -> None:
+        """Disc is not given to a window that is closing"""
+
+        self.flag('hold_scan')
+        dev = self.disc()
+        with mock.patch.object(makemkv.MakeMKVInfo, 'cancel'):
+            first = self.insert(dev)
+            self.wait_for(lambda: self.calls(' info dev:'), 'scan')
+            self.eject_disc(dev)
+            second = self.insert(dev)
+            self.wait_for(lambda: second.metadata, 'new window')
+            self.assertIn(first, self.watchdog._mounted)
+        self.flag('hold_scan', False)
+        self.finish(first)
+        self.assertEqual(self.buttons(self.editor(second, {})), self.EDITOR)
+        second.metadata.done(metadata.IGNORE)
+
+    def eject_while_mounting(self, eject: bool) -> None:
+        """Only one window is opened for the new disc"""
+
+        def get_mount(thread: utils.DevToMount) -> Path:
+            """Get mount point after the disc is changed"""
+
+            self.assertTrue(changed.wait(20))
+            return self.mounts[thread.dev]
+
+        changed = threading.Event()
+        self.patch(mock.patch.object(utils.DevToMount, 'get_mount', get_mount))
+        dev = self.disc(TITLES)
+        first = self.insert(dev)
+        second = self.replace(dev, eject=eject)
+        changed.set()
+        self.finish(first)
+        self.assertIsNone(first.options)
+        self.options(second).done(metadata.IGNORE)
+
+    def test_eject_while_mounting(self) -> None:
+        self.eject_while_mounting(True)
+
+    def test_mounting_eject_not_reported(self) -> None:
+        self.eject_while_mounting(False)
+
+    def test_question_about_backup(self) -> None:
+        """Existing backup can be used, but the new disc can not"""
+
+        def action(dialog: ripper.BackupExists) -> None:
+            shown.append(enabled(dialog.buttonBox.buttons()))
+            self.second = self.replace(dev)
+            shown.append(enabled(dialog.buttonBox.buttons()))
+            click('Rip From Disc')(dialog)  # Is off, so does nothing
+            shown.append(dialog.isVisible())
+            click('Use Existing')(dialog)
+
+        shown = []
+        dev = self.disc({1: ''}, dvd=True)
+        hashid = disc_hash.DiscHasher(self.mounts[dev]).get_hash()
+        folder = self.outdir / f'{dev.name}_{hashid}'
+        folder.mkdir()
+        (folder / ripper.BACKUP_FILE).write_text('backup')
+        self.answer(action)
+        first = self.insert(dev)
+        self.rip(first)
+        self.finish(first)
+        self.assertEqual(
+            shown,
+            [{'Use Existing', 'Rip From Disc'}, {'Use Existing'}, True],
+        )
+        self.assertEqual(self.rips(), 0)
+        self.assertEqual(self.videos(), {MAIN: 'title 1'})
+        self.eject.assert_not_called()
+        self.options(self.second).done(metadata.IGNORE)
+
+    def test_are_you_sure(self) -> None:
+        """Window stays open if disc is changed before answering yes"""
+
+        def question(*args) -> int:
+            self.second = self.replace(dev)
+            return QtWidgets.QMessageBox.Yes
+
+        self.patch(
+            mock.patch.object(QtWidgets.QMessageBox, 'question', question),
+        )
+        dev = self.disc()
+        handler = self.insert(dev)
+        editor = self.editor(handler, TITLES)
+        for func in (lambda: editor.save(rip=True), editor.backup_then_tag):
+            self.eject_disc(dev)
+            self.mounts[dev] = self.root / 'mount0'
+            self.put_back(dev)
+            self.assertEqual(self.buttons(editor), self.EDITOR)
+            func()
+            self.assertTrue(editor.isVisible())
+            self.assertIs(handler.metadata, editor)
+            self.options(self.second).done(metadata.IGNORE)
+            shutil.rmtree(self.root / 'mount1')
+        self.assertEqual(self.rips(), 0)
+        editor.done(metadata.IGNORE)
+
+    def test_tag_backup_after_new_disc(self) -> None:
+        """New disc is not ejected and can still be cancelled"""
+
+        editor = self.backup_and_tag()
+        self.flag('hold_makemkvcon')
+        second = self.replace(self.dev)
+        self.assertIn('Save and Rip', self.buttons(editor))
+        self.rip(second)
+        self.wait_for(lambda: self.progress.get_widget(self.dev), 'progress')
+        editor.save(rip=True)
+        self.rip(self.first)
+        self.finish(self.first)
+        self.assertEqual(self.videos(), VIDEOS)
+        self.eject.assert_not_called()
+
+        self.progress.get_widget(self.dev).CANCEL.emit()
+        self.finish(second)
+
+    def test_save_backup_after_new_disc(self) -> None:
+        """Only saving tags does not eject the new disc either"""
+
+        editor = self.backup_and_tag()
+        second = self.replace(self.dev)
+        self.options(second).stop_timer()
+        editor.save()
+        self.finish(self.first)
+        self.eject.assert_not_called()
+        second.options.done(metadata.IGNORE)
+
+
 class TestInsert(unittest.TestCase):
 
     def test_slow_mount_thread(self) -> None:
@@ -868,22 +1233,82 @@ class TestInsert(unittest.TestCase):
             from automakemkv.watchdogs import linux
             watchdog = linux.Watchdog(mock.MagicMock())
 
+        drive = {linux.KEY: '/dev/sr0', linux.CDTYPE: '1'}
+        events = [
+            {**drive, linux.CHANGE: '1', linux.STATUS: 'complete'},
+            {**drive, linux.EJECT: '1', linux.READY: '0'},  # Only a request
+            {**drive, linux.READY: '0'},
+        ]
+
         def poll(timeout: float) -> mock.Mock:
-            """Insert a single disc and then stop the watchdog"""
+            """Get next event and stop the watchdog after the last one"""
 
-            RUNNING.set()
-            return mock.Mock(
-                properties={
-                    linux.KEY: '/dev/sr0',
-                    linux.CDTYPE: '1',
-                    linux.CHANGE: '1',
-                    linux.STATUS: 'complete',
-                },
-            )
+            event = events.pop(0)
+            if not events:
+                RUNNING.set()
+            return mock.Mock(properties=event)
 
-        devs = []
         watchdog._monitor.poll = poll
-        watchdog.HANDLE_INSERT.disconnect()
-        watchdog.HANDLE_INSERT.connect(devs.append)
-        watchdog.run()
-        self.assertEqual(devs, [Path('/dev/sr0')])
+        self.assertEqual(
+            self.record(watchdog, watchdog.run),
+            [('insert', Path('/dev/sr0')), ('eject', Path('/dev/sr0'))],
+        )
+
+    def test_windows_watchdog(self) -> None:
+        """Only events for a disc that is inserted or removed are used"""
+
+        con = mock.Mock(
+            WM_DEVICECHANGE=537,
+            DBT_DEVICEARRIVAL=32768,
+            DBT_DEVICEQUERYREMOVE=32769,
+            DBT_DEVICEREMOVECOMPLETE=32772,
+            DBT_DEVTYP_VOLUME=2,
+        )
+        api = mock.Mock()
+        api.GetVolumeInformation.return_value = ('', 0, 0, 0, 'UDF')
+        file = mock.Mock(DRIVE_CDROM=5)
+        file.GetDriveType.return_value = 5
+        struct = mock.Mock()
+        struct.UnpackDEV_BROADCAST.return_value = mock.Mock(
+            devicetype=2,
+            unitmask=1 << 3,  # Is the D drive
+        )
+        modules = {
+            'win32con': con,
+            'win32api': api,
+            'win32file': file,
+            'win32gui': mock.Mock(),
+            'win32gui_struct': struct,
+        }
+        name = 'automakemkv.watchdogs.windows'
+        self.addCleanup(sys.modules.pop, name, None)
+        with mock.patch.dict(sys.modules, modules):
+            from automakemkv.watchdogs import windows
+            progress = mock.Mock()
+            progress.winId.return_value = 1
+            watchdog = windows.Watchdog(progress)
+
+        def run() -> None:
+            for event in (32768, 32769, 32772):
+                watchdog.event_handler(1, con.WM_DEVICECHANGE, event, 0)
+
+        self.assertEqual(
+            self.record(watchdog, run),
+            [('insert', Path('D:')), ('eject', Path('D:'))],
+        )
+
+    def record(self, watchdog: QtCore.QThread, func: Callable) -> list:
+        """Get all discs that a watchdog handles while running a function"""
+
+        events = []
+        for name in ('insert', 'eject'):
+            signal = getattr(watchdog, f'HANDLE_{name.upper()}')
+            try:
+                signal.disconnect()
+            except TypeError:  # Not connected to anything
+                pass
+            signal.connect(
+                lambda dev, name=name: events.append((name, dev))
+            )
+        func()
+        return events

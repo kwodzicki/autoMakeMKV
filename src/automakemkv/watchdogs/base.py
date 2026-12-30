@@ -51,6 +51,7 @@ class BaseWatchdog(QtCore.QThread):
         self.log = logging.getLogger(__name__)
 
         self.HANDLE_INSERT.connect(self.handle_insert)
+        self.HANDLE_EJECT.connect(self.handle_eject)
 
         self._cleanup = cleanup
         self._mounted = []
@@ -129,6 +130,9 @@ class BaseWatchdog(QtCore.QThread):
     @QtCore.pyqtSlot(object)
     def handle_insert(self, dev: Path):
 
+        # The last disc must be out, even if the drive did not report it
+        self.handle_eject(dev)
+
         obj = ripper.DiscHandler(
             dev,
             self.root,
@@ -140,7 +144,37 @@ class BaseWatchdog(QtCore.QThread):
         obj.SUCCESS.connect(self.rip_success)
         obj.FINISHED.connect(self.rip_finished)
         obj.EJECT_DISC.connect(self.eject_disc)
+        obj.IDENTIFIED.connect(self.disc_identified)
         self._mounted.append(obj)
+
+    @QtCore.pyqtSlot(object)
+    def handle_eject(self, dev: Path) -> None:
+        """Tell handlers for the drive that their disc is out"""
+
+        for obj in list(self._mounted):
+            if obj.dev == dev:
+                obj.disc_removed()
+
+    @QtCore.pyqtSlot()
+    def disc_identified(self) -> None:
+        """
+        Check for windows still open for discs that were in the same drive
+
+        If the same disc was put back, then it is given back to the handler
+        that is waiting for it, and the new handler is not needed.
+
+        """
+
+        sender = self.sender()
+        for obj in list(self._mounted):
+            if obj is sender or obj.dev != sender.dev or not obj.waiting:
+                continue
+
+            if obj.hashid == sender.hashid and sender.has_disc:
+                sender.disc_removed()
+                obj.disc_returned()
+            else:
+                obj.disc_replaced()
 
     @QtCore.pyqtSlot()
     def eject_disc(self) -> None:

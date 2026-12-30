@@ -102,6 +102,8 @@ class BackupExists(QtWidgets.QDialog):
             QtWidgets.QDialogButtonBox.RejectRole,
         )
 
+        self._disc_button = other
+
         # Connect signals; rejected is only from the button, not from closing
         self.buttonBox.accepted.connect(self.accept)
         self.buttonBox.rejected.connect(partial(self.done, self.USE_DISC))
@@ -121,6 +123,11 @@ class BackupExists(QtWidgets.QDialog):
         self.layout.addWidget(message)
         self.layout.addWidget(self.buttonBox)
         self.setLayout(self.layout)
+
+    def set_disc(self, present: bool) -> None:
+        """Turn the button that needs the disc on or off"""
+
+        self._disc_button.setEnabled(present)
 
 
 class MyQDialog(QtWidgets.QDialog):

@@ -49,6 +49,8 @@ class DiscMetadataEditor(dialogs.MyQDialog):
         self.discLabel = None
         self.info = None
         self.loadDisc = None
+        self._scanning = False
+        self._result = None  # Only set if closed while scanning the disc
         self._discInfo = discInfo or dict()
         self._titles = titles or dict()
 
@@ -126,9 +128,10 @@ class DiscMetadataEditor(dialogs.MyQDialog):
             self.loadDisc.PROGRESS_VALUE.connect(
                 self.progress.progress_value,
             )
-            self.loadDisc.finished.connect(self.buildTitleTree)
+            self.loadDisc.finished.connect(self.scan_finished)
 
             self.log.info("Loading new disc")
+            self._scanning = True
             self.loadDisc.start()
         else:
             self.buildTitleTree()
@@ -168,6 +171,9 @@ class DiscMetadataEditor(dialogs.MyQDialog):
     def load_failed(self, device: Path):
         """Warn that the disc could not be scanned"""
 
+        if self._result is not None:  # Window is already closed
+            return
+
         message = QtWidgets.QMessageBox()
         message.warning(
             self,
@@ -176,10 +182,42 @@ class DiscMetadataEditor(dialogs.MyQDialog):
             'See the log for more information.',
         )
 
+    @QtCore.pyqtSlot()
+    def scan_finished(self) -> None:
+        """Show titles from the scan, or finish closing the window"""
+
+        self.loadDisc.wait()  # Should be quick
+        self._scanning = False
+        if self._result is None:
+            self.buildTitleTree()
+        else:
+            self.done(self._result)
+
+    def done(self, result: int) -> None:
+        """
+        Close the window, stopping the scan of the disc if it is running
+
+        The window is hidden right away, but is not done until the scan stops.
+        This can take some time if the drive is busy, so do not wait for it
+        here as that would freeze all windows.
+
+        Arguments:
+            result (int): What to do with the disc; IGNORE, SAVE, RIP, etc.
+
+        """
+
+        if self._scanning:
+            self._result = result
+            self.hide()
+            self.loadDisc.cancel()
+            return
+
+        super().done(result)
+
     def quit(self, *args, **kwargs):
-        if self.loadDisc:
-            self.loadDisc.quit()
-        self.accept()
+        """Close the window without saving, as if closed using the X"""
+
+        self.reject()
 
     def setWindowTitle(self):
 

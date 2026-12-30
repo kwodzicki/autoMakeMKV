@@ -356,6 +356,7 @@ class DiscHandler(QtCore.QObject):
                 self.dev,
             )
             DiscHashFailure(self.dev, self.mnt).exec_()
+            self.FINISHED.emit()
             return
 
         # Get title informaiton for tracks to rip
@@ -457,14 +458,12 @@ class DiscHandler(QtCore.QObject):
         # Initialize ripper object
         if result != metadata.RIP:
             self.log.error("%s - Unrecognized option: %d", self.dev, result)
+            self.FINISHED.emit()
             return
 
         if self.info is None:
             self.log.error("%s - No title information found/entered", self.dev)
-            return
-
-        if self.info == 'skiprip':
-            self.log.info("%s - Just saving metadata, not ripping", self.dev)
+            self.FINISHED.emit()
             return
 
         self.options = metadata.ExistingDiscOptions(
@@ -559,14 +558,12 @@ class DiscHandler(QtCore.QObject):
         # Initialize ripper object
         if result != metadata.RIP:
             self.log.error("%s - Unrecognized option: %d", self.dev, result)
+            self.FINISHED.emit()
             return
 
         if self.info is None:
             self.log.error("%s - No title information found/entered", self.dev)
-            return
-
-        if self.info == 'skiprip':
-            self.log.info("%s - Just saving metadata, not ripping", self.dev)
+            self.FINISHED.emit()
             return
 
         # I got a little lazy and did not want to rewrite the outfile code.
@@ -603,6 +600,11 @@ class DiscHandler(QtCore.QObject):
         # is already backed up and we need to extract titles.
         if self.backup_path is not None:
             self.rip_finished(self.backup_path)
+            return
+
+        if len(self.paths) == 0:
+            self.log.warning("%s - No titles selected, ignoring", self.dev)
+            self.FINISHED.emit()
             return
 
         # Use an existing backup, even for one title, as is faster than using

@@ -720,6 +720,124 @@ class TestBackupThenTag(DiscCase):
         self.assertEqual(self.results, ['failure'])
 
 
+def click_cancel(editor: metadata.DiscMetadataEditor) -> None:
+    """Click File -> Cancel in the tagging window"""
+
+    menu = editor.layout().menuBar().actions()[0].menu()
+    actions = {action.text(): action for action in menu.actions()}
+    actions['&Cancel'].trigger()
+
+
+class TestCloseWindow(DiscCase):
+    """Handler is always done with the disc when nothing is left to do"""
+
+    def scan(self) -> metadata.DiscMetadataEditor:
+        """Insert disc and get the tagging window while disc is scanned"""
+
+        self.flag('hold_scan')
+        self.handler = self.insert(self.disc())
+        editor = self.wait_for(lambda: self.handler.metadata, 'editor')
+        self.wait_for(lambda: self.calls(' info dev:'), 'scan')
+        return editor
+
+    def close_during_scan(self, close: Callable) -> None:
+        """
+        Scan is stopped and the window is not opened again
+
+        Arguments:
+            close (Callable): Function to close the tagging window
+
+        """
+
+        editor = self.scan()
+        proc = editor.loadDisc.proc
+        close(editor)
+        self.finish(self.handler)
+        self.assertIsNotNone(proc.poll())
+        self.assertIsNone(self.handler.metadata)
+        self.assertEqual(self.calls(' info dev:'), 1)
+        self.eject.assert_not_called()
+
+    def test_close_during_scan(self) -> None:
+        self.close_during_scan(QtWidgets.QDialog.close)
+
+    def test_cancel_during_scan(self) -> None:
+        self.close_during_scan(click_cancel)
+
+    def test_scan_slow_to_stop(self) -> None:
+        """Window closes right away, but disc is in use until scan stops"""
+
+        self.patch(mock.patch.object(makemkv.MakeMKVInfo, 'cancel'))
+        editor = self.scan()
+        editor.close()
+        self.assertFalse(editor.isVisible())
+        self.assertIn(self.handler, self.watchdog._mounted)
+        editor.loadDisc.cancel.assert_called_once()
+
+        self.flag('hold_scan', False)
+        self.finish(self.handler)
+        self.assertEqual(self.calls(' info dev:'), 1)
+
+    def test_cancel_after_scan(self) -> None:
+        handler = self.insert(self.disc())
+        click_cancel(self.editor(handler, TITLES))
+        self.finish(handler)
+        self.assertEqual(self.calls(' info dev:'), 1)
+        self.eject.assert_not_called()
+
+    def test_no_titles(self) -> None:
+        """Nothing is ripped and an existing backup is not mentioned"""
+
+        dev = self.disc(TITLES, dvd=True)
+        hashid = disc_hash.DiscHasher(self.mounts[dev]).get_hash()
+        folder = self.outdir / f'{dev.name}_{hashid}'
+        folder.mkdir()
+        (folder / ripper.BACKUP_FILE).write_text('backup')
+        handler = self.insert(dev)
+        with self.assertLogs('automakemkv', 'WARNING') as logs:
+            self.rip(handler, checked=False)
+            self.finish(handler)
+        self.assertIn('No titles', logs.output[-1])
+        self.assertEqual(self.calls(' mkv ') + self.calls(' backup '), 0)
+        self.assertEqual(self.results, [])
+        self.assertEqual(len(self.backups()), 1)
+        self.use_existing.assert_not_called()
+        self.eject.assert_not_called()
+
+    def test_hash_fails(self) -> None:
+        dialog = mock.Mock()
+        self.patch(mock.patch.object(ripper, 'DiscHashFailure', dialog))
+        dev = self.disc()
+        self.mounts.clear()
+        with self.assertLogs('automakemkv', 'ERROR'):
+            handler = self.insert(dev)
+            self.finish(handler)
+        dialog.assert_called_once_with(dev, None)
+
+    def test_unknown_result(self) -> None:
+        """Windows closed with a result that is not one of the options"""
+
+        for num, titles in enumerate((TITLES, None)):
+            with self.subTest(titles=titles):
+                handler = self.insert(self.disc(titles, num=num))
+                window = self.wait_for(
+                    lambda: handler.options or handler.metadata,
+                    'window',
+                )
+                with self.assertLogs('automakemkv', 'ERROR'):
+                    window.stop_timer()
+                    window.done(99)
+                    self.finish(handler)
+
+    def test_no_info(self) -> None:
+        handler = self.insert(self.disc(TITLES))
+        self.wait_for(lambda: handler.options, 'options window')
+        handler.info = None
+        with self.assertLogs('automakemkv', 'ERROR'):
+            self.rip(handler)
+            self.finish(handler)
+
+
 class TestInsert(unittest.TestCase):
 
     def test_slow_mount_thread(self) -> None:

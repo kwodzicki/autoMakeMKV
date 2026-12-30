@@ -49,6 +49,7 @@ class ProgressWidget(QtWidgets.QFrame):
 
         self.n_titles = 0
         self.current_title = None
+        self.question = None  # Only set while waiting for an answer
         self.dev = dev
         self.info = info
 
@@ -81,16 +82,32 @@ class ProgressWidget(QtWidgets.QFrame):
         return len(self.info)
 
     def cancel(self, *args, **kwargs):
+        """Ask if the rip should be cancelled"""
 
-        message = QtWidgets.QMessageBox()
-        res = message.question(
-            self,
+        self.question = QtWidgets.QMessageBox(
+            QtWidgets.QMessageBox.Question,
             '',
             "Are you sure you want to cancel the rip?",
-            message.Yes | message.No,
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            self,
         )
-        if res == message.Yes:
+        res = self.question.exec_()
+        self.question = None
+        if res == QtWidgets.QMessageBox.Yes:
             self.CANCEL.emit()
+
+    def remove(self) -> None:
+        """
+        Delete the widget and close the question about cancelling, if open
+
+        The rip can finish while waiting for an answer. If the question were
+        left open, then answering it would use this widget after it is deleted.
+
+        """
+
+        if self.question is not None:
+            self.question.done(QtWidgets.QMessageBox.No)
+        self.deleteLater()
 
     @QtCore.pyqtSlot(str)
     def current_track(self, title: str):
@@ -186,7 +203,7 @@ class ProgressDialog(QtWidgets.QWidget):
         widget = self.widgets.pop(dev, None)
         if widget is not None:
             self.layout.removeWidget(widget)
-            widget.deleteLater()
+            widget.remove()
             self.log.debug("%s - Disc removed", dev)
 
         if len(self.widgets) == 0:

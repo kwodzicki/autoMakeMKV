@@ -91,8 +91,10 @@ def makemkvcon(args: list[str]) -> int:
 
     if command == 'mkv':
         title, outdir = args
+        output = Path(outdir, f'title_t{title}.mkv')
+        output.write_text('partial')
         progress('hold_makemkvcon')
-        Path(outdir, f'title_t{title}.mkv').write_text(f'title {title}')
+        output.write_text(f'title {title}')
     elif command == 'backup':
         output = Path(args[0])
         if flag('dvd'):

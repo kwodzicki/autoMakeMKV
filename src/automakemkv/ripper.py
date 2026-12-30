@@ -31,6 +31,9 @@ BACKUP_FILE = 'image.iso'
 BUFFER_SIZE = 2**20 * 25
 PROGRESS_REG = re.compile(r'Progress:\s*(\d+)%')  # From mkvmerge
 
+# Temporary directories being used by a DiscHandler. Only use in main thread
+IN_USE: set[Path] = set()
+
 MAKEMKV_SETTINGS = utils.load_makemkv_settings()
 
 
@@ -71,6 +74,8 @@ class DiscHandler(QtCore.QObject):
         super().__init__()
         self.log = logging.getLogger(__name__)
 
+        # Must be connected first, so is run before others are told of finish
+        self.FINISHED.connect(self.release_tmpdir)
         self.DISC_METADATA_DIALOG.connect(self.disc_metadata_dialog)
         self.EXTRACT_TITLE.connect(self.extract_title)
 
@@ -115,6 +120,7 @@ class DiscHandler(QtCore.QObject):
             'extract': SETTINGS.outdir / tmppath,
             'backup': SETTINGS.tmpdir / tmppath,
         }
+        self.tmpdir = None  # Set when a rip starts or a backup is used
 
         self.hashid = None
 
@@ -141,16 +147,73 @@ class DiscHandler(QtCore.QObject):
         return self.hashid or self.discid
 
     @property
-    def tmpdir(self) -> Path:
-        tmpdir = (
-            self._tmpdir['backup']
-            if self._backup and self.is_bluray else
-            self._tmpdir['extract']
-        )
+    def _base_tmpdir(self) -> Path:
+        """Temporary directory for the drive, without the hash of the disc"""
 
+        if self._backup and self.is_bluray:
+            return self._tmpdir['backup']
+        return self._tmpdir['extract']
+
+    def new_tmpdir(self) -> Path:
+        """
+        Get temporary directory for the disc that is not being used
+
+        The same disc can be inserted again while titles are still being
+        extracted from its backup, so a number is added to the name of the
+        drive if needed.
+
+        Returns:
+            Path: Directory named using the drive and hash of the disc
+
+        """
+
+        base = self._base_tmpdir
         if self.hash is None:
-            return tmpdir
-        return tmpdir.parent / f"{tmpdir.name}_{self.hash}"
+            return base
+
+        num = 1
+        tmpdir = base.with_name(f"{base.name}_{self.hash}")
+        while tmpdir in IN_USE:
+            num += 1
+            tmpdir = base.with_name(f"{base.name}-{num}_{self.hash}")
+        return tmpdir
+
+    def claim_tmpdir(self, tmpdir: Path) -> None:
+        """Set temporary directory and stop other discs from using it"""
+
+        self.release_tmpdir()
+        self.tmpdir = tmpdir
+        IN_USE.add(tmpdir)
+
+    @QtCore.pyqtSlot()
+    def release_tmpdir(self) -> None:
+        """Allow other discs to use the temporary directory"""
+
+        IN_USE.discard(self.tmpdir)
+        self.tmpdir = None
+
+    def find_backup(self) -> Path | None:
+        """
+        Find existing backup of the disc
+
+        The backup may have been made in any drive, but this drive is checked
+        first. Backups that are being created or extracted are skipped.
+
+        Returns:
+            Path | None: Path to the backup, or None if there is not one
+
+        """
+
+        base = self._base_tmpdir
+        tmpdirs = [
+            base.with_name(f"{base.name}_{self.hash}"),
+            *sorted(base.parent.glob(f"*_{self.hash}")),
+        ]
+        for tmpdir in tmpdirs:
+            backup = tmpdir / BACKUP_FILE
+            if tmpdir not in IN_USE and backup.exists():
+                return backup
+        return None
 
     def isRunning(self):
         """
@@ -162,26 +225,39 @@ class DiscHandler(QtCore.QObject):
             return self.ripper.isRunning()
         return False
 
-    def use_existing_backup(self, output: Path) -> bool:
+    def use_existing_backup(self, single: bool = False) -> int:
         """
+        Ask user if an existing backup, if there is one, should be used
+
+        This also sets the temporary directory, which has the backup in it. If
+        a new backup is requested, then it will replace the existing one.
+
+        Keyword arguments:
+            single (bool): If set, then only one title is to be ripped, which
+                does not need a backup
+
         Returns:
-            bool: If true, then use the existing backup, else create new
+            int: Result from the BackupExists dialog. If there is not a backup,
+                then is BackupExists.USE_DISC
 
         """
 
-        # If output doesn't exist, then return False; i.e., new backup
-        if not output.exists():
-            return False
+        backup = self.find_backup()
+        if backup is None:
+            return BackupExists.USE_DISC
 
-        dlg = BackupExists(output)
-        return dlg.exec_()  # Return True if using existing, False otherwise
+        # Must be before asking, as other discs are handled while waiting
+        self.claim_tmpdir(backup.parent)
+        result = BackupExists(backup, single=single).exec_()
+        if result == BackupExists.USE_DISC and single:
+            self.release_tmpdir()  # Not replacing the backup, so not needed
+        return result
 
     def wait(self):
         """Wait for any ripper or extrator QThreads to finish"""
 
         if self.ripper is not None:
             self.ripper.wait()
-            self.irpper = None
 
         if self.extractor is not None:
             self.extractor.wait()
@@ -199,9 +275,12 @@ class DiscHandler(QtCore.QObject):
         command; a disc/dev or a backup file. This is what is passed here
         and used to check that we are trying to cancel the correct object.
 
+        After a disc is backed up, there may be a new disc in the drive, so
+        only the source that is being used now can be cancelled.
+
         """
 
-        if dev != self.dev and dev != self.backup_path:
+        if dev != (self.backup_path or self.dev):
             return
 
         self._cancelled = True
@@ -347,16 +426,24 @@ class DiscHandler(QtCore.QObject):
         if result == metadata.BACKUP_THEN_TAG:
             self._backup = True
             self._delay_eject = True
-            output = self.tmpdir / BACKUP_FILE
-            if self.use_existing_backup(output):
-                # If using existing, then go straight to tagging
-                self.backup_then_tag(output)
+            choice = self.use_existing_backup()
+            if choice == BackupExists.CANCEL:
+                self.log.info("%s - Ignoring disc", self.dev)
+                self.FINISHED.emit()
                 return
+
+            if choice == BackupExists.USE_EXISTING:
+                # If using existing, then go straight to tagging
+                self.backup_then_tag(self.tmpdir / BACKUP_FILE)
+                return
+
+            if self.tmpdir is None:
+                self.claim_tmpdir(self.new_tmpdir())
 
             self.ripper = RipDisc(
                 self.dev,
                 self.info,
-                output,
+                self.tmpdir / BACKUP_FILE,
                 self.progress,
                 eject=False,  # Do NOT eject when doing backup then tag
             )
@@ -518,7 +605,23 @@ class DiscHandler(QtCore.QObject):
             self.rip_finished(self.backup_path)
             return
 
+        # Use an existing backup, even for one title, as is faster than using
+        # the disc. This must be set first as it changes where backups are
+        self._backup = True
+        choice = self.use_existing_backup(single=len(self.paths) == 1)
+        if choice == BackupExists.CANCEL:
+            self.log.info("%s - Ignoring disc", self.dev)
+            self.FINISHED.emit()
+            return
+
+        if choice == BackupExists.USE_EXISTING:
+            self.EJECT_DISC.emit()
+            self.rip_finished(self.tmpdir / BACKUP_FILE)
+            return
+
         self._backup = len(self.paths) > 1
+        if self.tmpdir is None:
+            self.claim_tmpdir(self.new_tmpdir())
 
         self.log.debug(
             "%s - Creating temporary directory : '%s'",
@@ -541,17 +644,10 @@ class DiscHandler(QtCore.QObject):
                 self.progress,
             )
         else:
-            output = self.tmpdir / BACKUP_FILE
-            if self.use_existing_backup(output):
-                # If using existing, then call method and then return
-                self.EJECT_DISC.emit()
-                self.rip_finished(output)
-                return
-
             self.ripper = RipDisc(
                 self.dev,
                 self.info,
-                output,
+                self.tmpdir / BACKUP_FILE,
                 self.progress,
             )
 
@@ -678,7 +774,13 @@ class DiscHandler(QtCore.QObject):
         self.extractor = None
         self.progress.MKV_REMOVE_DISC.emit(self.backup_path)
 
-        if self._nfail > 0:
+        if self._cancelled:
+            self.log.info(
+                "%s - Cancelled, leaving temporary directory: %s",
+                self.dev,
+                self.tmpdir,
+            )
+        elif self._nfail > 0:
             self.log.warning(
                 "%s - Extraction(s) failed, leaving temporary directory: %s",
                 self.dev,
@@ -819,8 +921,8 @@ class RipTitle(makemkv.MakeMKVRip):
             for fdir in set(fdirs):
                 try:
                     fdir.rmdir()
-                except FileNotFoundError:
-                    pass
+                except OSError as err:  # Not empty if a backup is in it
+                    self.log.debug("%s - Leaving dir: %s", self.dev, err)
                 else:
                     self.log.debug("%s - Removed dir: %s", self.dev, fdir)
 
@@ -1143,8 +1245,9 @@ class ExtractFromBluRay(QtCore.QThread):
 
     @QtCore.pyqtSlot()
     def cancel(self):
-        """Kill the MakeMKV Process"""
+        """Kill the mkvmerge process"""
         self.log.info('%s - Cancel request', self.src)
+        # Must be cleared before checking for process; see extract()
         self._running.clear()
         if self.proc:
             self.log.info('%s - Killing process', self.src)
@@ -1249,6 +1352,10 @@ class ExtractFromBluRay(QtCore.QThread):
             # Also splits progress updates, which end with '\r'
             universal_newlines=True,
         )
+        # Process did not exist yet if cancelled while it was being started
+        if not self._running.is_set():
+            self.proc.kill()
+
         with self.proc:  # Closes the pipe and waits for process to finish
             for line in self.proc.stdout:
                 self.parse_line(line.rstrip())
@@ -1336,7 +1443,7 @@ class ExtractFromBluRay(QtCore.QThread):
             while self._running.is_set():
                 chunk = src.read(BUFFER_SIZE)
                 if not chunk:
-                    return
+                    break
                 copied += dst.write(chunk)
 
                 # Compute copied percentage

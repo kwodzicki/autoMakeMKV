@@ -100,9 +100,22 @@ class TestDrive(unittest.TestCase):
         """Path of the drive must match text from makemkvcon"""
 
         thread = makemkv.MakeMKVThread('backup', dev=Path('/dev/sr0'))
+        with mock.patch.object(makemkv, 'Popen') as popen:
+            thread.makemkvcon()
         self.assertEqual(thread.source, ['disc', '0'])
+        self.assertIn('disc:0', popen.call_args.args[0])
 
     def test_not_found(self) -> None:
         thread = makemkv.MakeMKVThread('backup', dev=Path('/dev/sr1'))
+        with (
+            mock.patch.object(makemkv, 'Popen') as popen,
+            self.assertLogs('automakemkv', 'CRITICAL'),
+        ):
+            thread.makemkvcon()
+        popen.assert_not_called()
+
+    def test_wrong_source(self) -> None:
+        with self.assertLogs('automakemkv', 'CRITICAL'):
+            thread = makemkv.MakeMKVThread('backup', iso=Path('image.iso'))
         self.assertIsNone(thread.source)
         thread.cancel()  # Must not raise error

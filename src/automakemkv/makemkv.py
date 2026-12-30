@@ -8,6 +8,7 @@ import re
 
 from functools import partial
 from pathlib import Path
+from threading import Event
 from subprocess import (
     check_output,
     Popen,
@@ -99,6 +100,7 @@ class MakeMKVThread(QtCore.QThread):
         self._failure = False
         self._success = False
         self._backup_exists = False
+        self._cancelled = Event()
 
         self.command = command
         self.source = self._parse_source(opts)
@@ -111,9 +113,8 @@ class MakeMKVThread(QtCore.QThread):
         """
         Parse source and check is valid for command
 
-        For the 'backup' command, the source must be 'disc'. So, we check
-        here that were are using the disc id. If not, we can get the disc id
-        from a dev device. Otherwise, have to throw and error
+        For the 'backup' command, the source must be 'disc' or 'dev'. The disc
+        id for a dev device is looked up when the command is run, as is slow.
 
         """
 
@@ -141,32 +142,42 @@ class MakeMKVThread(QtCore.QThread):
         if source[0] == 'dev':
             self._dev = source[1]
 
-        # If command is NOT backup or the type IS disc, then return source
-        if self.command != 'backup' or source[0] == 'disc':
+        # If command is NOT backup or can backup from type, then return source
+        if self.command != 'backup' or source[0] in ('disc', 'dev'):
             return source
 
-        # If made here and is NOT dev, then don't know what to do!
-        if source[0] != 'dev':
-            self.log.critical(
-                "%s -  Cannot backup from '%s' device",
-                source[1],
-                source[0],
-            )
-            self.command = None
-            return None
+        # If made here, then don't know what to do!
+        self.log.critical(
+            "%s -  Cannot backup from '%s' device",
+            source[1],
+            source[0],
+        )
+        self.command = None
+        return None
 
-        # If here, try to look up disc number from dev
+    def _find_disc(self) -> bool:
+        """
+        Change source from dev device to disc id, as is required for backup
+
+        Returns:
+            bool: True if source can be used, False if drive was not found
+
+        """
+
+        if self.command != 'backup' or self.source[0] != 'dev':
+            return True
+
         lookup = _dev_to_disc()
-        dev = str(source[1])  # Keys are text from makemkvcon output
+        dev = str(self.source[1])  # Keys are text from makemkvcon output
         if dev not in lookup:
             self.log.critical(
                 "%s - Failed to find dev in disc list from makemkvcon",
                 dev,
             )
-            self.command = None
-            return None
+            return False
 
-        return ['disc', lookup[dev]]
+        self.source = ['disc', lookup[dev]]
+        return True
 
     def _check_type(self, source):
         if self.source is None:
@@ -226,6 +237,9 @@ class MakeMKVThread(QtCore.QThread):
             self.log.error("No source defined!")
             return
 
+        if not self._find_disc():
+            return
+
         opts = []
         for key, val in self.opts.items():
             if key in SWITCHES:
@@ -259,6 +273,9 @@ class MakeMKVThread(QtCore.QThread):
             stdout=PIPE,
             stderr=STDOUT,
         )
+        # Process did not exist yet if cancelled while it was being started
+        if self._cancelled.is_set():
+            self.proc.kill()
 
     def run(self):
         """Method to run in thread"""
@@ -344,6 +361,8 @@ class MakeMKVThread(QtCore.QThread):
     @QtCore.pyqtSlot()
     def cancel(self):
         """Kill the MakeMKV Process"""
+        # Must be set before checking for process; see makemkvcon()
+        self._cancelled.set()
         if self.source is None:  # Never started, so nothing to kill
             return
 

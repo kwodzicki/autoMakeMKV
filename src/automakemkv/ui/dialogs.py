@@ -1,3 +1,4 @@
+from functools import partial
 from pathlib import Path
 
 from PyQt5 import QtWidgets
@@ -38,7 +39,30 @@ class MissingDirDialog(QtWidgets.QDialog):
 
 
 class BackupExists(QtWidgets.QDialog):
-    def __init__(self, output: Path, name: str = NAME):
+    """
+    Ask if an existing backup should be used
+
+    The result is one of the values below. Closing the window, or pressing
+    escape, is not the same as either button, so that never costs a backup.
+
+    """
+
+    CANCEL = QtWidgets.QDialog.Rejected
+    USE_EXISTING = QtWidgets.QDialog.Accepted
+    USE_DISC = 2  # Create new backup or rip from disc
+
+    def __init__(self, output: Path, name: str = NAME, single: bool = False):
+        """
+        Arguments:
+            output (Path): Path to the existing backup
+
+        Keyword arguments:
+            name (str): Name of the application
+            single (bool): If set, then only one title is to be ripped. So,
+                the other option is to rip from disc, not to create a backup
+
+        """
+
         super().__init__()
 
         self._name = name
@@ -53,8 +77,20 @@ class BackupExists(QtWidgets.QDialog):
             "May fail if backup was incomplete"
         )
 
-        new_backup = QtWidgets.QPushButton("Create New Backup")
-        new_backup.setToolTip("Remove old existing backup and create new one")
+        if single:
+            other = QtWidgets.QPushButton("Rip From Disc")
+            other.setToolTip("Rip title from the disc and keep the backup")
+            question = (
+                "or would you like to rip the title from the disc "
+                "(Rip From Disc)?"
+            )
+        else:
+            other = QtWidgets.QPushButton("Create New Backup")
+            other.setToolTip("Remove old existing backup and create new one")
+            question = (
+                "or would you like to create a fresh backup "
+                "(Create New Backup)?"
+            )
 
         # Add buttons to the button box with specific roles
         self.buttonBox.addButton(
@@ -62,13 +98,13 @@ class BackupExists(QtWidgets.QDialog):
             QtWidgets.QDialogButtonBox.AcceptRole,
         )
         self.buttonBox.addButton(
-            new_backup,
+            other,
             QtWidgets.QDialogButtonBox.RejectRole,
         )
 
-        # Connect signals
+        # Connect signals; rejected is only from the button, not from closing
         self.buttonBox.accepted.connect(self.accept)
-        self.buttonBox.rejected.connect(self.reject)
+        self.buttonBox.rejected.connect(partial(self.done, self.USE_DISC))
 
         self.layout = QtWidgets.QVBoxLayout()
         message = (
@@ -77,7 +113,7 @@ class BackupExists(QtWidgets.QDialog):
             str(output),
             LINESEP,
             "Would you like to try to extract titles from it (Use Existing)",
-            "or would you like to create a fresh backup (Create New Backup)?",
+            question,
         )
         message = QtWidgets.QLabel(
             LINESEP.join(message)

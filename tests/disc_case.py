@@ -99,7 +99,9 @@ class DiscCase(unittest.TestCase):
         self.errors = []
         self.mounts = {}
         self.eject = mock.Mock()
-        self.use_existing = mock.Mock(return_value=True)
+        self.use_existing = mock.Mock(
+            return_value=ripper.BackupExists.USE_EXISTING,
+        )
 
         self.patch(
             mock.patch.dict(os.environ, FAKE_DISC_DIR=str(self.state)),
@@ -134,6 +136,7 @@ class DiscCase(unittest.TestCase):
                 'exec_',
                 self.use_existing,
             ),
+            # Asked by the tagging window
             mock.patch.object(
                 QtWidgets.QMessageBox,
                 'question',
@@ -170,6 +173,21 @@ class DiscCase(unittest.TestCase):
             dialog.done(0)
 
         return exec_
+
+    def answer(self, action: Callable) -> None:
+        """
+        Show the real question about using an existing backup and answer it
+
+        Arguments:
+            action (Callable): Function that is given the dialog to answer
+
+        """
+
+        def exec_(dialog: dialogs.BackupExists) -> int:
+            QtCore.QTimer.singleShot(0, lambda: action(dialog))
+            return QtWidgets.QDialog.exec_(dialog)
+
+        self.patch(mock.patch.object(ripper.BackupExists, 'exec_', exec_))
 
     @staticmethod
     def threads() -> list[QtCore.QThread]:
@@ -333,4 +351,4 @@ class DiscCase(unittest.TestCase):
     def backups(self) -> list[Path]:
         """Get all disc backups"""
 
-        return list(self.outdir.glob(f'*/{ripper.BACKUP_FILE}'))
+        return list(self.root.glob(f'*/*/{ripper.BACKUP_FILE}'))

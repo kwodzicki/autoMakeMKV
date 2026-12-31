@@ -6,7 +6,6 @@ Base class for tests that need a disc
 import gc
 import json
 import os
-import signal
 import sys
 import tempfile
 import time
@@ -24,9 +23,6 @@ from automakemkv.ui import dialogs, metadata, progress
 from automakemkv.watchdogs import base
 
 from . import HOME
-
-# The watchdogs package replaces this, which stops Ctrl-C from ending the tests
-signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
 def _qt_message(kind: int, context: Any, text: str) -> None:

@@ -61,11 +61,37 @@ class BaseWatchdog(QtCore.QThread):
         self.progress = progress
         self.root = root
 
-    def quit(self, *args, **kwargs):
+    @property
+    def ripping(self) -> bool:
+        """If any disc is being ripped or has titles being extracted"""
+
+        return any(obj.isRunning() for obj in self._mounted)
+
+    def quit(self, *args, **kwargs) -> None:
+        """
+        Stop looking for discs and stop everything that is running
+
+        This waits for all threads to finish. All handlers are told to stop
+        before waiting for any of them, so that they stop at the same time.
+
+        """
+
         RUNNING.set()
+        self.wait()
+
+        for obj in self._mounted:
+            obj.close()
+
+        for obj in self._mounted:
+            self.log.info("%s - Waiting for threads to stop", obj.dev)
+            obj.wait()
+            obj.release_tmpdir()
 
     @QtCore.pyqtSlot(object)
     def rip_failure(self, fname: Path):
+
+        if RUNNING.is_set():
+            return
 
         sender = self.sender()
         sender.wait()  # Wait for thread to finish
@@ -88,6 +114,9 @@ class BaseWatchdog(QtCore.QThread):
         Display dialog to signal failed rip
 
         """
+
+        if RUNNING.is_set():
+            return
 
         sender = self.sender()
         sender.wait()  # Wait for thread to finish
@@ -129,6 +158,9 @@ class BaseWatchdog(QtCore.QThread):
 
     @QtCore.pyqtSlot(object)
     def handle_insert(self, dev: Path):
+
+        if RUNNING.is_set():
+            return
 
         # The last disc must be out, even if the drive did not report it
         self.handle_eject(dev)
@@ -179,9 +211,12 @@ class BaseWatchdog(QtCore.QThread):
     @QtCore.pyqtSlot()
     def eject_disc(self) -> None:
         """
-        Eject the disc
+        Eject the disc, unless quitting
 
         """
+
+        if RUNNING.is_set():
+            return
 
         dev = self.sender().dev
         self.log.debug("%s - Ejecting disc", dev)

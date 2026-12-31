@@ -1,4 +1,5 @@
 import logging
+import signal
 import sys
 import argparse
 
@@ -10,6 +11,7 @@ from .. import LOG, STREAM, ROTFILE, NAME, APP_ICON, TRAY_ICON, SETTINGS
 from . import metadata
 from . import progress
 from . import dialogs
+from ..watchdogs import RUNNING
 
 if sys.platform.startswith('linux'):
     from ..watchdogs import linux as disc_watchdog
@@ -17,6 +19,11 @@ elif sys.platform.startswith('win'):
     from ..watchdogs import windows as disc_watchdog
 else:
     raise Exception(f"Platform '{sys.platform}' not currently supported!")
+
+# Signals that quit the app; from Ctrl-C, logging out or shutting down, and
+# closing the terminal. The last one does not exist on Windows
+SIGNALS = ('SIGINT', 'SIGTERM', 'SIGHUP')
+SIGNAL_POLL = 500  # Time between checks for signals; milliseconds
 
 
 class SystemTray(QtWidgets.QSystemTrayIcon):
@@ -37,6 +44,8 @@ class SystemTray(QtWidgets.QSystemTrayIcon):
         self._menu = QtWidgets.QMenu()
 
         self.metadata = None
+        self._question = None  # Only set while asking about quitting
+        self._stopping = False
 
         self._label = QtWidgets.QAction(self._name)
         self._label.setEnabled(False)
@@ -67,6 +76,12 @@ class SystemTray(QtWidgets.QSystemTrayIcon):
             cleanup=cleanup,
         )
         self.watchdog.start()
+
+        # Python can only handle signals while running python code, which does
+        # not happen while waiting for events. So, this also makes that happen
+        self._signal_timer = QtCore.QTimer()
+        self._signal_timer.timeout.connect(self.check_signals)
+        self._signal_timer.start(SIGNAL_POLL)
 
         # Set up check of output directory exists to run right after event
         # loop starts
@@ -110,31 +125,68 @@ class SystemTray(QtWidgets.QSystemTrayIcon):
         self.metadata.deleteLater()
         self.metadata = None
 
-    def quit(self, *args, **kwargs):
-        """Display quit confirm dialog"""
-        self.__log.info('Quitting program')
+    @QtCore.pyqtSlot()
+    def check_signals(self) -> None:
+        """Quit if asked to by a signal; see handle_signals()"""
 
-        SETTINGS.save()
+        if RUNNING.is_set():
+            self.stop()
 
-        if kwargs.get('force', False):
-            self.__log.info('Force quit')
-            self.watchdog.quit()
-            self.watchdog.wait()
-            self._app.quit()
+    def quit(self, *args, force: bool = False) -> None:
+        """
+        Quit after asking the user
 
-        msg = QtWidgets.QMessageBox()
-        msg.setIcon(QtWidgets.QMessageBox.Warning)
-        msg.setText("Are you sure you want to quit?")
-        msg.setWindowTitle(f"{self._name} Quit")
-        msg.setStandardButtons(
+        Keyword arguments:
+            force (bool): If set, then quit without asking
+
+        """
+
+        if force:
+            self.stop()
+            return
+
+        if self._question is not None:  # Already asking
+            self._question.raise_()
+            return
+
+        text = "Are you sure you want to quit?"
+        if self.watchdog.ripping:
+            text = f"{text}\n\nRips that are running will be cancelled."
+
+        self._question = QtWidgets.QMessageBox()
+        self._question.setIcon(QtWidgets.QMessageBox.Warning)
+        self._question.setText(text)
+        self._question.setWindowTitle(f"{self._name} Quit")
+        self._question.setStandardButtons(
             QtWidgets.QMessageBox.Yes
             | QtWidgets.QMessageBox.No
         )
-        res = msg.exec_()
+        res = self._question.exec_()
+        self._question = None
         if res == QtWidgets.QMessageBox.Yes:
-            self.watchdog.quit()
-            self.watchdog.wait()
-            self._app.quit()
+            self.stop()
+
+    def stop(self) -> None:
+        """
+        Stop everything and quit the app
+
+        Windows are hidden first, as nothing responds while waiting for threads
+        to stop. Any that are waiting for an answer are closed by Qt.
+
+        """
+
+        if self._stopping:
+            return
+
+        self.__log.info('Quitting program')
+        self._stopping = True
+        self._signal_timer.stop()
+        for widget in self._app.topLevelWidgets():
+            widget.hide()
+        self.hide()
+
+        self.watchdog.quit()
+        self._app.quit()
 
     def settings_load_check(self):
         """
@@ -149,6 +201,9 @@ class SystemTray(QtWidgets.QSystemTrayIcon):
             'dbdir': 'Database',
         }
         for key, lname in dirs.items():
+            if RUNNING.is_set():  # Quit while a dialog was open
+                return
+
             val = getattr(SETTINGS, key)
             if val.is_dir():
                 continue
@@ -156,7 +211,7 @@ class SystemTray(QtWidgets.QSystemTrayIcon):
             dlg = dialogs.MissingDirDialog(str(val), lname)
             if not dlg.exec_():
                 self.quit(force=True)
-                continue
+                return
 
             path = QtWidgets.QFileDialog.getExistingDirectory(
                 QtWidgets.QDialog(),
@@ -168,6 +223,23 @@ class SystemTray(QtWidgets.QSystemTrayIcon):
                 continue
 
             self.settings_load_check()
+
+
+def handle_signals() -> None:
+    """
+    Quit cleanly when asked to by a signal, such as from Ctrl-C
+
+    Signals that are ignored are left alone, as is the case for closing the
+    terminal if the app was started using nohup.
+
+    """
+
+    for name in SIGNALS:
+        signum = getattr(signal, name, None)
+        if signum is None or signal.getsignal(signum) == signal.SIG_IGN:
+            continue
+        # Only set event as can run at any time; SystemTray checks for it
+        signal.signal(signum, lambda *args: RUNNING.set())
 
 
 def cli():
@@ -201,6 +273,7 @@ def cli():
     STREAM.setLevel(loglevel)
     LOG.addHandler(STREAM)
 
+    handle_signals()
     app = QtWidgets.QApplication(sys.argv)
     app.setApplicationName(NAME)
     app.setWindowIcon(QtGui.QIcon(str(APP_ICON)))

@@ -3,6 +3,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from threading import Event
 
 from PyQt5 import QtCore
 
@@ -55,9 +56,15 @@ class DevToMount(QtCore.QThread):
         self.dev = dev
         self.root = root
         self.uname = os.getlogin()
+        self._cancelled = Event()
 
     def run(self):
         self.FINISHED.emit(self.get_mount())
+
+    def cancel(self) -> None:
+        """Stop looking for the mount point"""
+
+        self._cancelled.set()
 
     def get_mount(self) -> Path | None:
 
@@ -72,13 +79,13 @@ class DevToMount(QtCore.QThread):
         )
 
         # While we have not timed out
-        while time.monotonic() < t1:
+        while time.monotonic() < t1 and not self._cancelled.is_set():
             path = self.iter_items()
             if path is not None:
                 self.log.debug("%s - Found path: %s", self.dev, path)
                 return path
 
-            time.sleep(3.0)
+            self._cancelled.wait(3.0)
 
         self.log.debug("%s - Failed to find mount point", self.dev)
         return None

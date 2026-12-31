@@ -4,7 +4,6 @@ import sys
 import json
 import subprocess
 from pathlib import Path
-from threading import Lock
 
 from PyQt5 import QtWidgets
 from PyQt5 import QtCore
@@ -38,7 +37,6 @@ class Settings(QtCore.QObject):
         super().__init__()
 
         self._log = logging.getLogger(__name__)
-        self._lock = Lock()
         self._settings = {
             'outdir': str(videodir),
             'dbdir': str(dbdir),
@@ -139,19 +137,18 @@ class Settings(QtCore.QObject):
 
         """
 
-        with self._lock:
-            if self._settings_file.is_file():
-                logging.getLogger(__name__).debug(
-                    'Loading settings from %s', self._settings_file,
-                )
-                with self._settings_file.open(mode='r') as fid:
-                    settings = json.load(fid)
+        if self._settings_file.is_file():
+            logging.getLogger(__name__).debug(
+                'Loading settings from %s', self._settings_file,
+            )
+            with self._settings_file.open(mode='r') as fid:
+                settings = json.load(fid)
 
-                if cancel:
-                    return settings
+            if cancel:
+                return settings
 
-                self.update(settings, no_save=True)
-                return
+            self.update(settings, no_save=True)
+            return
 
         self.save()
 
@@ -199,14 +196,13 @@ class Settings(QtCore.QObject):
 
         """
 
-        with self._lock:
-            settings = settings or self._settings
+        settings = settings or self._settings
 
-            logging.getLogger(__name__).debug(
-                'Saving settings to %s', self._settings_file,
-            )
-            with self._settings_file.open(mode='w') as fid:
-                json.dump(settings, fid)
+        logging.getLogger(__name__).debug(
+            'Saving settings to %s', self._settings_file,
+        )
+        with self._settings_file.open(mode='w') as fid:
+            json.dump(settings, fid)
 
 
 class RemoteDirDialog(QtWidgets.QDialog):

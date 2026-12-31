@@ -9,6 +9,7 @@ these change, then discs will no longer match their saved metadata.
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from automakemkv.disc_hash import DiscHasher
 
@@ -69,6 +70,19 @@ class TestDiscHash(unittest.TestCase):
 
     def test_not_video_disc(self) -> None:
         self.assertIsNone(DiscHasher(self.root).get_hash())
+
+    def test_unreadable_disc(self) -> None:
+        """Disc is pulled out as its files are listed"""
+
+        hasher = self.hasher('VIDEO_TS', DVD)
+        results = []
+        hasher.FINISHED.connect(lambda *args: results.append(args))
+        with (
+            mock.patch.object(Path, 'iterdir', side_effect=OSError('Gone')),
+            self.assertLogs('automakemkv', 'ERROR'),
+        ):
+            hasher.run()
+        self.assertEqual(results, [('', False)])
 
     def test_no_mount_point(self) -> None:
         self.assertIsNone(DiscHasher(None).get_hash())

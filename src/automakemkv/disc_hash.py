@@ -5,9 +5,9 @@ Compute disc hash based on contents
 
 import logging
 import sys
-import time
 import hashlib
 from pathlib import Path
+from threading import Event
 
 from PyQt5 import QtCore
 
@@ -25,9 +25,20 @@ class DiscHasher(QtCore.QThread):
         self.log = logging.getLogger(__name__)
         self.root = root
         self.is_bluray = False
+        self._cancelled = Event()
+
+    def cancel(self) -> None:
+        """Stop trying to read the disc"""
+
+        self._cancelled.set()
 
     def run(self):
-        disc_hash = self.get_hash()
+        disc_hash = None
+        try:
+            disc_hash = self.get_hash()
+        except Exception as err:  # Disc is unreadable or was removed
+            self.log.exception("%s - Failed to hash disc: %s", self.root, err)
+
         if disc_hash is None:
             disc_hash = ''
         self.FINISHED.emit(disc_hash, self.is_bluray)
@@ -60,9 +71,9 @@ class DiscHasher(QtCore.QThread):
             if path.name.endswith(ext)
         ]
 
+        sizes = None
         attempts = ATTEMPTS
-        while attempts > 0:
-            sizes = None
+        while attempts > 0 and not self._cancelled.is_set():
             attempts -= 1
             try:
                 sizes = get_file_sizes(paths)
@@ -73,7 +84,7 @@ class DiscHasher(QtCore.QThread):
                     attempts,
                     err,
                 )
-                time.sleep(2.0)
+                self._cancelled.wait(2.0)
             else:
                 break
 

@@ -21,6 +21,7 @@ from . import makemkv
 from . import path_utils
 from .ui import metadata
 from .ui.dialogs import BackupExists, DiscHashFailure
+from .watchdogs import RUNNING
 
 SIZE_POLL = 10
 PLAYLIST_DIR = ('BDMV', 'PLAYLIST')
@@ -192,9 +193,21 @@ class DiscHandler(QtCore.QObject):
 
     @QtCore.pyqtSlot()
     def release_tmpdir(self) -> None:
-        """Allow other discs to use the temporary directory"""
+        """
+        Allow other discs to use the temporary directory
+
+        The directory is removed if there is nothing in it.
+
+        """
+
+        if self.tmpdir is None:
+            return
 
         IN_USE.discard(self.tmpdir)
+        try:
+            self.tmpdir.rmdir()
+        except OSError as err:  # Has a backup in it or was never created
+            self.log.debug("%s - Leaving directory: %s", self.dev, err)
         self.tmpdir = None
 
     def find_backup(self) -> Path | None:
@@ -297,13 +310,11 @@ class DiscHandler(QtCore.QObject):
 
     def isRunning(self):
         """
-        Check if is running
+        Check if ripping the disc or extracting titles from its backup
 
         """
 
-        if self.ripper is not None:
-            return self.ripper.isRunning()
-        return False
+        return self.ripper is not None or self.extractor is not None
 
     def use_existing_backup(self, single: bool = False) -> int:
         """
@@ -335,15 +346,38 @@ class DiscHandler(QtCore.QObject):
             self.release_tmpdir()  # Not replacing the backup, so not needed
         return result
 
-    def wait(self):
-        """Wait for any ripper or extrator QThreads to finish"""
+    @property
+    def threads(self) -> list[QtCore.QThread]:
+        """All threads that may be running; each has a cancel method"""
 
-        if self.ripper is not None:
-            self.ripper.wait()
+        threads = (
+            self.dev_to_mnt,
+            self.disc_hasher,
+            None if self.metadata is None else self.metadata.loadDisc,
+            self.ripper,
+            self.extractor,
+        )
+        return [thread for thread in threads if thread is not None]
 
-        if self.extractor is not None:
-            self.extractor.wait()
-            self.extractor = None
+    def wait(self) -> None:
+        """Wait for all threads to finish"""
+
+        for thread in self.threads:
+            thread.wait()
+
+    def close(self) -> None:
+        """
+        Stop everything, as the app is quitting
+
+        This does not wait for the threads to finish. Nothing new is started
+        after this, as there is no disc and the handler is cancelled.
+
+        """
+
+        self.has_disc = False
+        self._cancelled = True
+        for thread in self.threads:
+            thread.cancel()
 
     @QtCore.pyqtSlot(object)
     def cancel(self, dev: Path):
@@ -405,6 +439,9 @@ class DiscHandler(QtCore.QObject):
         self.dev_to_mnt.deleteLater()
         self.dev_to_mnt = None
 
+        if not self.check_disc():
+            return
+
         # We compute disc hash in thread to keep the GUI alive.
         # When finished will trigger the disc_lookup method,
         # passing in the disc hash
@@ -431,6 +468,7 @@ class DiscHandler(QtCore.QObject):
         if self.disc_hasher is not None:
             self.disc_hasher.wait()  # Should be quick
             self.disc_hasher.deleteLater()
+            self.disc_hasher = None
 
         self.is_bluray = is_bluray
         # If hash is an emtpy string, then ensure that attribute is None
@@ -595,6 +633,12 @@ class DiscHandler(QtCore.QObject):
 
         if not self.clean_ripper():
             self.log.warning("Backup failed, not opening metadata window!")
+            self.FINISHED.emit()
+            return
+
+        # Titles are not extracted after cancelling, so nothing to tag
+        if self._cancelled:
+            self.log.info("%s - Cancelled, leaving backup", self.dev)
             self.FINISHED.emit()
             return
 
@@ -818,10 +862,6 @@ class DiscHandler(QtCore.QObject):
 
         # IF failed, then emit FINISHED for cleanup
         if not success:
-            try:
-                self.tmpdir.rmdir()
-            except Exception:
-                pass
             self.FINISHED.emit()
 
         # If eject was delayed, run eject now
@@ -856,6 +896,11 @@ class DiscHandler(QtCore.QObject):
 
         if previous_output is not None:
             self._nfail += not previous_output.exists()
+
+        # If quitting, then the last title may have been stopped by Ctrl-C
+        # before this was told to close
+        if RUNNING.is_set():
+            self._cancelled = True
 
         # If there are still titles to extract (paths left) AND we have
         # not had a cancel event

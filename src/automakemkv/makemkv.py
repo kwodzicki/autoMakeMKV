@@ -10,12 +10,10 @@ from functools import partial
 from pathlib import Path
 from threading import Event
 from subprocess import (
-    check_output,
     Popen,
     PIPE,
     STDOUT,
     TimeoutExpired,
-    CalledProcessError,
 )
 
 from PyQt5 import QtCore
@@ -48,6 +46,7 @@ COMPLETE_PATTERN = 'Copy Complete'
 FAIL_PATTERN = 'Backup failed'
 BACKUP_EXISTS_PATTERN = 'already contains a backup'
 RESULTS_PREFIX = ("MSG:5004", "MSG:5037")
+LOOKUP_TIMEOUT = 60.0  # Timeout to wait for list of drives
 
 
 class MakeMKVThread(QtCore.QThread):
@@ -160,15 +159,20 @@ class MakeMKVThread(QtCore.QThread):
         Change source from dev device to disc id, as is required for backup
 
         Returns:
-            bool: True if source can be used, False if drive was not found
+            bool: True if source can be used, False if drive was not found or
+                was cancelled
 
         """
 
         if self.command != 'backup' or self.source[0] != 'dev':
             return True
 
-        lookup = _dev_to_disc()
+        lookup = self._dev_to_disc()
         dev = str(self.source[1])  # Keys are text from makemkvcon output
+        if self._cancelled.is_set():
+            self.log.info("%s - Cancelled while looking for drive", dev)
+            return False
+
         if dev not in lookup:
             self.log.critical(
                 "%s - Failed to find dev in disc list from makemkvcon",
@@ -178,6 +182,50 @@ class MakeMKVThread(QtCore.QThread):
 
         self.source = ['disc', lookup[dev]]
         return True
+
+    def _dev_to_disc(self) -> dict[str, str]:
+        """
+        Get dict of dev devices to MakeMKV disc ids
+
+        """
+
+        self._start([MAKEMKVCON, '--robot', '--noscan', 'info', 'disc'])
+        try:
+            info, _ = self.proc.communicate(timeout=LOOKUP_TIMEOUT)
+        except TimeoutExpired:
+            self.proc.kill()
+            info, _ = self.proc.communicate()
+        self.proc = None  # Rip has not started
+
+        output = {}
+        for line in info.splitlines():
+            if not line.startswith(DEVICE_MSG):
+                continue
+            vals = line.removeprefix(DEVICE_MSG).split(',')
+            dev = vals[-1].strip('"')
+            if dev != '':
+                output[dev] = vals[0]
+
+        return output
+
+    def _start(self, cmd: list[str]) -> None:
+        """
+        Start a program so that it can be stopped by cancel()
+
+        Arguments:
+            cmd (list): Program to run and its arguments
+
+        """
+
+        self.proc = Popen(
+            cmd,
+            universal_newlines=True,
+            stdout=PIPE,
+            stderr=STDOUT,
+        )
+        # Process did not exist yet if cancelled while it was being started
+        if self._cancelled.is_set():
+            self.proc.kill()
 
     def _check_type(self, source):
         if self.source is None:
@@ -267,15 +315,7 @@ class MakeMKVThread(QtCore.QThread):
             ' '.join(cmd),
         )
 
-        self.proc = Popen(
-            cmd,
-            universal_newlines=True,
-            stdout=PIPE,
-            stderr=STDOUT,
-        )
-        # Process did not exist yet if cancelled while it was being started
-        if self._cancelled.is_set():
-            self.proc.kill()
+        self._start(cmd)
 
     def run(self):
         """Method to run in thread"""
@@ -361,15 +401,16 @@ class MakeMKVThread(QtCore.QThread):
     @QtCore.pyqtSlot()
     def cancel(self):
         """Kill the MakeMKV Process"""
-        # Must be set before checking for process; see makemkvcon()
+        # Must be set before checking for process; see _start()
         self._cancelled.set()
         if self.source is None:  # Never started, so nothing to kill
             return
 
         self.log.info('%s - Cancel request', self.source[1])
-        if self.proc:
+        proc = self.proc  # Thread clears this after looking for the drive
+        if proc:
             self.log.info('%s - Killing process', self.source[1])
-            self.proc.kill()
+            proc.kill()
 
 
 class MakeMKVRip(MakeMKVThread):
@@ -509,37 +550,3 @@ class MakeMKVInfo(MakeMKVThread):
                 tt[stream] = {}
             if sid in AP:
                 tt[stream][AP[sid]] = val.strip('"')
-
-
-def _dev_to_disc(timeout: float | int = 60.0) -> dict:
-    """
-    Get dict of dev devices to MakeMKV disc ids
-
-    """
-
-    log = logging.getLogger(__name__)
-
-    output = {}
-    try:
-        info = check_output(
-            [MAKEMKVCON, '--robot', '--noscan', 'info', 'disc'],
-            timeout=timeout,
-        )
-    except TimeoutExpired as err:
-        info = err.output
-    except CalledProcessError as err:
-        info = err.output
-    except Exception as err:
-        log.error("Failed to get disc ids from MakeMKV: %s", err)
-        return output
-
-    for line in info.decode().splitlines():
-        if not line.startswith(DEVICE_MSG):
-            continue
-        info = line.strip(DEVICE_MSG).split(',')
-        dev = info[-1].strip('"')
-        if dev == '':
-            continue
-        output[dev] = info[0]
-
-    return output

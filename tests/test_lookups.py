@@ -4,6 +4,7 @@ Tests for looking up discs, drives, and mount points
 """
 
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ from unittest import mock
 
 from automakemkv import makemkv, settings, utils
 
-DRIVES = b'DRV:0,2,999,1,"BD","DISC","/dev/sr0"\n'
+DRIVES = 'DRV:0,2,999,1,"BD","DISC","/dev/sr0"\n'
 
 
 class LookupCase(unittest.TestCase):
@@ -88,31 +89,37 @@ class TestRemotePath(LookupCase):
 class TestDrive(unittest.TestCase):
 
     def setUp(self) -> None:
-        patch = mock.patch.object(
-            makemkv,
-            'check_output',
-            return_value=DRIVES,
-        )
-        patch.start()
+        patch = mock.patch.object(makemkv, 'Popen')
+        self.popen = patch.start()
+        self.popen.return_value.communicate.return_value = (DRIVES, None)
         self.addCleanup(patch.stop)
 
     def test_found(self) -> None:
         """Path of the drive must match text from makemkvcon"""
 
         thread = makemkv.MakeMKVThread('backup', dev=Path('/dev/sr0'))
-        with mock.patch.object(makemkv, 'Popen') as popen:
-            thread.makemkvcon()
+        thread.makemkvcon()
         self.assertEqual(thread.source, ['disc', '0'])
-        self.assertIn('disc:0', popen.call_args.args[0])
+        self.assertIn('disc:0', self.popen.call_args.args[0])
 
     def test_not_found(self) -> None:
         thread = makemkv.MakeMKVThread('backup', dev=Path('/dev/sr1'))
-        with (
-            mock.patch.object(makemkv, 'Popen') as popen,
-            self.assertLogs('automakemkv', 'CRITICAL'),
-        ):
+        with self.assertLogs('automakemkv', 'CRITICAL'):
             thread.makemkvcon()
-        popen.assert_not_called()
+        self.popen.assert_called_once()  # Only to list the drives
+        self.assertIsNone(thread.proc)
+
+    def test_timeout(self) -> None:
+        """Use drives that were listed before running out of time"""
+
+        self.popen.return_value.communicate.side_effect = [
+            subprocess.TimeoutExpired('makemkvcon', 60),
+            (f'{DRIVES}DRV:1', None),  # Cut short as was stopped
+        ]
+        thread = makemkv.MakeMKVThread('backup', dev=Path('/dev/sr0'))
+        thread.makemkvcon()
+        self.popen.return_value.kill.assert_called_once()
+        self.assertEqual(thread.source, ['disc', '0'])
 
     def test_wrong_source(self) -> None:
         with self.assertLogs('automakemkv', 'CRITICAL'):

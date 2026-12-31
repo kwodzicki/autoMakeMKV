@@ -11,6 +11,7 @@ of the programs is changed by creating (empty) files with the following names:
     - dvd : Backups are a single file, not a directory
     - no_drive : makemkvcon does not find any drives
     - fail_backup : Disc backup fails
+    - hold_drives : Listing the drives does not finish until file is removed
     - hold_makemkvcon : Rips and backups do not finish until file is removed
     - hold_scan : Disc scans do not finish until file is removed
     - hold_mkvmerge : Extractions do not finish until file is removed
@@ -21,6 +22,7 @@ of the programs is changed by creating (empty) files with the following names:
 """
 
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -75,6 +77,8 @@ def makemkvcon(args: list[str]) -> int:
 
     command, source, *args = [arg for arg in args if not arg.startswith('--')]
     if command == 'info' and source == 'disc':
+        while flag('hold_drives'):
+            time.sleep(0.02)
         if not flag('no_drive'):
             for i in range(2):
                 message(f'DRV:{i},2,999,1,"BD","DISC","/dev/fakesr{i}"')
@@ -126,6 +130,8 @@ def mkvmerge(args: list[str]) -> int:
 
 
 if __name__ == '__main__':
+    # End at once on Ctrl-C, as the real programs do
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     program = Path(sys.argv[0]).name
     with open(STATE / 'calls.log', mode='a') as oid:
         oid.write(' '.join([program, *sys.argv[1:]]) + '\n')

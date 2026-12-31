@@ -53,6 +53,8 @@ class TestRip(DiscCase):
         self.rip(handler)
         self.finish(handler)
         self.assertEqual(self.videos(), {MAIN: 'title 1'})
+        # Temporary directory is removed
+        self.assertEqual([path.name for path in self.outdir.iterdir()], [MAIN])
         self.assertEqual(self.results, ['success'])
         self.eject.assert_called_once_with(['eject', dev])
         self.assertEqual(len(self.progress), 0)
@@ -85,11 +87,13 @@ class TestRip(DiscCase):
 
         threads = []
 
-        def lookup() -> dict:
+        def lookup(thread: makemkv.MakeMKVThread) -> dict:
             threads.append(threading.current_thread())
             return {'/dev/fakesr0': '0'}
 
-        self.patch(mock.patch.object(makemkv, '_dev_to_disc', lookup))
+        self.patch(
+            mock.patch.object(makemkv.MakeMKVThread, '_dev_to_disc', lookup),
+        )
         handler = self.insert(self.disc(TITLES))
         self.rip(handler)
         self.finish(handler)
@@ -213,7 +217,7 @@ class TestCancel(DiscCase):
         self.flag('hold_makemkvcon')
         self.patch(
             mock.patch.object(
-                makemkv,
+                makemkv.MakeMKVThread,
                 '_dev_to_disc',
                 return_value={'/dev/fakesr0': '0'},
             ),
@@ -701,6 +705,21 @@ class TestBackupThenTag(DiscCase):
         self.assertEqual(self.videos(), {})
         self.assertEqual(len(self.backups()), 1)
         self.assertEqual(added, [])
+
+    def test_cancel_as_backup_finishes(self) -> None:
+        """Backup is kept, but can not tag as titles would not be extracted"""
+
+        self.flag('hold_makemkvcon')
+        handler = self.insert(self.disc())
+        self.editor(handler, TITLES).backup_then_tag()
+        self.wait_for(self.backups, 'backup')
+        self.flag('hold_makemkvcon', False)
+        handler.ripper.wait()  # Handler has not been told of this yet
+        handler.cancel(handler.dev)
+        self.finish(handler)
+        self.assertIsNone(handler.metadata)
+        self.assertEqual(len(self.backups()), 1)
+        self.assertEqual(len(self.progress), 0)
 
     def test_backup_fails(self) -> None:
         self.flag('fail_backup')

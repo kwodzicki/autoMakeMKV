@@ -121,3 +121,35 @@ class TestNames(unittest.TestCase):
                 f"{base} - s06e03 - Two.mkv",
             ],
         )
+
+    def test_plex_multiple_episodes(self) -> None:
+        """Plex uses the first and last episode in the file"""
+
+        base = 'TV Shows/Show (2005) {tvdb-73244}/Season 06/Show (2005)'
+        self.assertEqual(
+            names(
+                'plex',
+                {**EPISODE, 'episode': '4-5', 'episodeTitle': 'Both'},
+                {**EPISODE, 'episode': '1-4', 'episodeTitle': 'All'},
+            ),
+            [
+                f"{base} - s06e04-e05 - Both.mkv",
+                f"{base} - s06e01-e04 - All.mkv",
+            ],
+        )
+
+    def test_plex_multiple_episodes_extra(self) -> None:
+        """Extras can be for more than one episode"""
+
+        extra = {**EPISODE, 'extra': 'deleted', 'episodeTitle': 'Cut'}
+        self.assertEqual(
+            names(
+                'plex',
+                {**extra, 'episode': '4'},
+                {**extra, 'episode': '4-5', 'episodeTitle': 'Both'},
+            ),
+            [
+                'TV Shows/Show (2005) {tvdb-73244}/Season 06/Cut-deleted.mkv',
+                'TV Shows/Show (2005) {tvdb-73244}/Season 06/Both-deleted.mkv',
+            ],
+        )

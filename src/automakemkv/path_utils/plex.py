@@ -118,11 +118,6 @@ def series(
         '{title} ({year}) {{tvdb-{tvdb}}}'.format(**info)
     )
 
-    info = info.copy()
-    for key in ('season', 'episode'):
-        if info.get(key, '') != '':
-            info[key] = int(info[key])
-
     # If a season number is defined, then add "long" season name directory
     # to the fpath
     if info.get('season', '') != '':
@@ -152,9 +147,15 @@ def series(
     elif extras and not everything:
         return None
 
+    # Files with more than one episode use the first and last; e.g., e04-e05
+    episodes = [int(num) for num in info['episode'].split('-')]
+    episode = f"e{min(episodes):02d}"
+    if len(episodes) > 1:
+        episode = f"{episode}-e{max(episodes):02d}"
+
     base = (
         '{title} ({year})',
-        's{season:02d}e{episode:02d}',
+        f"s{int(info['season']):02d}{episode}",
         '{episodeTitle}{ext}',
     )
     fpath += (

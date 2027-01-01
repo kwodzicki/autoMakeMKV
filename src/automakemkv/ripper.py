@@ -206,7 +206,9 @@ class DiscHandler(QtCore.QObject):
         IN_USE.discard(self.tmpdir)
         try:
             self.tmpdir.rmdir()
-        except OSError as err:  # Has a backup in it or was never created
+        except FileNotFoundError:  # Already deleted or was never created
+            pass
+        except OSError as err:  # Has a backup in it
             self.log.debug("%s - Leaving directory: %s", self.dev, err)
         self.tmpdir = None
 
@@ -951,34 +953,38 @@ class DiscHandler(QtCore.QObject):
                 self.tmpdir,
             )
         elif self.cleanup:
-            # Attempt to remove the backup (tmp) file
-            self.log.debug(
-                "%s - Removing temporary directory: %s",
-                self.dev,
-                self.tmpdir,
-            )
-
-            if self.tmpdir.is_dir():
-                try:
-                    shutil.rmtree(self.tmpdir)
-                except Exception as err:
-                    self.log.warning(
-                        "Failed to remove directory '%s': %s",
-                        self.tmpdir,
-                        err,
-                    )
-            elif self.tmpdir.is_file():
-                try:
-                    self.tmpdir.unlink()
-                except Exception as err:
-                    self.log.warning(
-                        "Failed to remove file '%s': %s",
-                        self.tmpdir,
-                        err,
-                    )
+            self.remove_tmpdir()
 
         # Emit FINISHED to ensure cleanup of the object
         self.FINISHED.emit()
+
+    def remove_tmpdir(self) -> None:
+        """Delete the temporary directory and the backup in it"""
+
+        self.log.debug(
+            "%s - Removing temporary directory: %s",
+            self.dev,
+            self.tmpdir,
+        )
+
+        if self.tmpdir.is_dir():
+            try:
+                shutil.rmtree(self.tmpdir)
+            except Exception as err:
+                self.log.warning(
+                    "Failed to remove directory '%s': %s",
+                    self.tmpdir,
+                    err,
+                )
+        elif self.tmpdir.is_file():
+            try:
+                self.tmpdir.unlink()
+            except Exception as err:
+                self.log.warning(
+                    "Failed to remove file '%s': %s",
+                    self.tmpdir,
+                    err,
+                )
 
 
 class RipTitle(makemkv.MakeMKVRip):

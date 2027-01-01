@@ -16,7 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtTest, QtWidgets
 
 from automakemkv import SETTINGS, SETTINGS_FILE, disc_hash, makemkv, ripper
 from automakemkv import settings, utils
@@ -24,6 +24,7 @@ from automakemkv.ui import dialogs
 from automakemkv.watchdogs import RUNNING, base
 
 from .disc_case import APP, DiscCase
+from .test_discs import VIDEOS, click, press_escape
 
 if sys.platform.startswith('linux'):
     from automakemkv.ui import main
@@ -72,10 +73,17 @@ class QuitCase(DiscCase):
                 lambda *args, **kwargs: Watchdog(*args, root=uuids, **kwargs),
             ),
         )
+        self.new_tray()
+
+    def new_tray(self) -> None:
+        """Start the app; must be used again if a test quits twice"""
+
         self.tray = main.SystemTray(APP)
-        self.addCleanup(self.tray.hide)
         self.watchdog = self.tray.watchdog
         self.progress = self.tray.progress
+        self.addCleanup(self.tray.hide)
+        # Otherwise, this could quit the app during the next test
+        self.addCleanup(self.tray._signal_timer.stop)
 
     def run_app(self, action: Callable) -> None:
         """
@@ -132,6 +140,32 @@ class QuitCase(DiscCase):
             open_window()
 
         self.run_app(action)
+
+    def ask(self, answer: int, action: Callable | None = None) -> list[str]:
+        """
+        Replace the question about quitting
+
+        Arguments:
+            answer (int): Button to click
+
+        Keyword arguments:
+            action (Callable): Function to run while the question is open
+
+        Returns:
+            list: Text of each question that is asked; updated when asked
+
+        """
+
+        asked = []
+
+        def exec_(box: QtWidgets.QMessageBox) -> int:
+            asked.append(box.text())
+            if action is not None and len(asked) == 1:
+                action()
+            return answer
+
+        self.patch(mock.patch.object(QtWidgets.QMessageBox, 'exec_', exec_))
+        return asked
 
     def files(self) -> list[str]:
         """Get everything in the output directory"""
@@ -215,9 +249,7 @@ class TestQuitThreads(QuitCase):
         for num, dvd in enumerate((False, True)):
             with self.subTest(dvd=dvd):
                 RUNNING.clear()
-                self.tray = main.SystemTray(APP)
-                self.watchdog = self.tray.watchdog
-                self.progress = self.tray.progress
+                self.new_tray()
                 self.start_rip(num=num, dvd=dvd)
                 self.run_app(self.quit)
                 self.assertEqual(self.files(), [])
@@ -337,7 +369,7 @@ class TestQuitWindows(QuitCase):
         for name in ('RipSuccess', 'RipFailure'):
             with self.subTest(name=name):
                 RUNNING.clear()
-                self.tray = main.SystemTray(APP)
+                self.new_tray()
                 dialog = getattr(dialogs, name)(Path('/dev/sr0'), Path('a'))
                 self.quit_during(
                     lambda: QtWidgets.QDialog.exec_(dialog),
@@ -362,32 +394,6 @@ class TestQuitWindows(QuitCase):
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Fakes need linux')
 class TestQuitQuestion(QuitCase):
-
-    def ask(self, answer: int, action: Callable | None = None) -> list[str]:
-        """
-        Replace the question about quitting
-
-        Arguments:
-            answer (int): Button to click
-
-        Keyword arguments:
-            action (Callable): Function to run while the question is open
-
-        Returns:
-            list: Text of each question that is asked; updated when asked
-
-        """
-
-        asked = []
-
-        def exec_(box: QtWidgets.QMessageBox) -> int:
-            asked.append(box.text())
-            if action is not None and len(asked) == 1:
-                action()
-            return answer
-
-        self.patch(mock.patch.object(QtWidgets.QMessageBox, 'exec_', exec_))
-        return asked
 
     def test_yes(self) -> None:
         asked = self.ask(QtWidgets.QMessageBox.Yes)
@@ -474,6 +480,223 @@ class TestQuitQuestion(QuitCase):
         self.addCleanup(setattr, SETTINGS, '_is_remote', False)
 
 
+def press_enter(dialog: QtWidgets.QDialog) -> None:
+    """Press the enter key without choosing a button first"""
+
+    QtTest.QTest.keyClick(
+        dialog.focusWidget() or dialog,
+        QtCore.Qt.Key_Return,
+    )
+
+
+@unittest.skipUnless(sys.platform.startswith('linux'), 'Fakes need linux')
+class TestFinishedBackups(QuitCase):
+    """Question about backups that are finished and being used"""
+
+    def answer_backups(self, *actions: Callable) -> list[str]:
+        """
+        Say yes to quitting and answer the real question about backups
+
+        Arguments:
+            actions (Callable): Functions that are given the dialog. The first
+                is used the first time that it is opened, and so on
+
+        Returns:
+            list: Text in each dialog that is opened; updated when opened
+
+        """
+
+        self.ask(QtWidgets.QMessageBox.Yes)
+        actions = list(actions)
+        opened = []
+
+        def exec_(dialog: dialogs.FinishedBackups) -> int:
+            labels = dialog.findChildren(QtWidgets.QLabel)
+            opened.append('\n'.join(label.text() for label in labels))
+            action = actions.pop(0)
+            QtCore.QTimer.singleShot(0, lambda: action(dialog))
+            return QtWidgets.QDialog.exec_(dialog)
+
+        self.patch(mock.patch.object(dialogs.FinishedBackups, 'exec_', exec_))
+        return opened
+
+    def test_keep(self) -> None:
+        opened = self.answer_backups(click('Keep'))
+        handler = self.start_extract()
+        backup = handler.backup_path
+        self.run_app(self.tray.quit)
+        self.assertEqual(len(opened), 1)
+        self.assertIn(str(backup.parent), opened[0])
+        self.assertEqual(self.backups(), [backup])
+
+    def test_enter_keeps(self) -> None:
+        """Keep is the default, so that enter never deletes a backup"""
+
+        self.answer_backups(press_enter)
+        self.start_extract()
+        self.run_app(self.tray.quit)
+        self.assertEqual(len(self.backups()), 1)
+
+    def test_delete(self) -> None:
+        self.answer_backups(click('Delete'))
+        self.start_extract()
+        with self.assertLogs('automakemkv', 'DEBUG') as logs:
+            self.run_app(self.tray.quit)
+        self.assertEqual(self.files(), [])
+        # Log must not read as if something was left behind
+        output = '\n'.join(logs.output)
+        self.assertIn('Removing temporary directory', output)
+        self.assertNotIn('Leaving directory', output)
+
+    def test_delete_while_tagging(self) -> None:
+        opened = self.answer_backups(click('Delete'))
+        handler = self.insert(self.disc())
+        self.editor(handler, {0: ''}).backup_then_tag()
+        self.wait_for(lambda: handler.backup_path, 'backup')
+        self.run_app(self.tray.quit)
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(self.files(), [])
+
+    def test_delete_only_listed(self) -> None:
+        """Backups that are not being used are not listed or deleted"""
+
+        other = self.outdir / 'sr0_OTHER' / ripper.BACKUP_FILE
+        other.parent.mkdir()
+        other.write_text('backup')
+        opened = self.answer_backups(click('Delete'))
+        self.start_extract()
+        self.run_app(self.tray.quit)
+        self.assertNotIn('OTHER', opened[0])
+        self.assertEqual(self.backups(), [other])
+
+    def test_cancel(self) -> None:
+        """Rip carries on, and is asked again the next time"""
+
+        closes = (click('Cancel'), press_escape, QtWidgets.QDialog.close)
+        opened = self.answer_backups(*closes)
+        handler = self.start_extract()
+        for i in range(len(closes)):
+            self.tray.quit()
+            self.assertEqual(len(opened), i + 1)
+            self.assertFalse(RUNNING.is_set())
+            self.assertEqual(len(self.backups()), 1)
+
+        self.flag('hold_mkvmerge', False)
+        self.finish(handler)
+        self.assertEqual(self.videos(), VIDEOS)
+        self.assertEqual(self.backups(), [])
+
+    def test_unfinished(self) -> None:
+        """Not asked about an unfinished backup, which is always deleted"""
+
+        opened = self.answer_backups()
+        self.start_rip()
+        self.run_app(self.tray.quit)
+        self.assertEqual(opened, [])
+        self.assertEqual(self.files(), [])
+
+    def test_two_drives(self) -> None:
+        """Only the finished backup is listed"""
+
+        opened = self.answer_backups(click('Keep'))
+        first = self.start_extract()
+        second = self.start_rip(num=1)
+        folders = [str(obj.tmpdir) for obj in (first, second)]
+        backup = first.backup_path
+        self.run_app(self.tray.quit)
+        self.assertIn(folders[0], opened[0])
+        self.assertNotIn(folders[1], opened[0])
+        self.assertEqual(self.backups(), [backup])
+
+    def test_backup_finishes_while_asking(self) -> None:
+        """Was not listed, so is kept"""
+
+        first = self.start_extract()
+        second = self.start_rip(num=1)
+
+        def action(dialog: QtWidgets.QDialog) -> None:
+            self.flag('hold_makemkvcon', False)
+            self.wait_for(lambda: second.backup_path, 'second backup')
+            click('Delete')(dialog)
+
+        self.answer_backups(action)
+        self.assertIsNotNone(first.backup_path)
+        self.run_app(self.tray.quit)
+        self.assertEqual(self.backups(), [second.backup_path])
+
+    def test_extraction_finishes_while_asking(self) -> None:
+        handler = self.start_extract()
+
+        def action(dialog: QtWidgets.QDialog) -> None:
+            self.flag('hold_mkvmerge', False)
+            self.finish(handler)
+            click('Delete')(dialog)
+
+        self.answer_backups(action)
+        self.run_app(self.tray.quit)
+        self.assertEqual(self.videos(), VIDEOS)
+        self.assertEqual(self.backups(), [])
+
+    def test_no_cleanup(self) -> None:
+        """Backups are never deleted, so there is nothing to ask"""
+
+        self.watchdog._cleanup = False
+        opened = self.answer_backups()
+        self.start_extract()
+        self.run_app(self.tray.quit)
+        self.assertEqual(opened, [])
+        self.assertEqual(len(self.backups()), 1)
+
+    def test_quit_again(self) -> None:
+        """Quit is clicked again while the question is open"""
+
+        def action(dialog: QtWidgets.QDialog) -> None:
+            self.tray.quit()
+            click('Keep')(dialog)
+
+        opened = self.answer_backups(action)
+        self.start_extract()
+        self.run_app(self.tray.quit)
+        self.assertEqual(len(opened), 1)
+
+    def test_signal_while_asking(self) -> None:
+        """Quit without waiting for an answer and keep the backup"""
+
+        self.answer_backups(lambda dialog: RUNNING.set())
+        self.start_extract()
+        self.run_app(self.tray.quit)
+        self.assertEqual(len(self.backups()), 1)
+
+    def test_delete_fails(self) -> None:
+        """App still quits if a backup can not be deleted"""
+
+        self.answer_backups(click('Delete'))
+        self.start_extract()
+        with (
+            mock.patch.object(
+                ripper.shutil,
+                'rmtree',
+                side_effect=PermissionError('Not allowed'),
+            ),
+            self.assertLogs('automakemkv', 'WARNING') as logs,
+        ):
+            self.run_app(self.tray.quit)
+        self.assertIn('Not allowed', '\n'.join(logs.output))
+        self.assertEqual(len(self.backups()), 1)
+
+    def test_size(self) -> None:
+        """Backups are a directory for Blu-ray, but a single file for DVD"""
+
+        file = self.root / 'image.iso'
+        file.write_bytes(b'x' * 2_000)
+        folder = self.root / 'bluray'
+        (folder / 'BDMV').mkdir(parents=True)
+        for name in ('a', 'b'):
+            (folder / 'BDMV' / name).write_bytes(b'x' * 1_500)
+        self.assertEqual(utils.get_size(file), 2_000)
+        self.assertEqual(utils.get_size(folder), 3_000)
+
+
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Uses SIGHUP')
 class TestSignals(QuitCase):
     """Quit using Ctrl-C and others that ask the app to stop"""
@@ -488,9 +711,7 @@ class TestSignals(QuitCase):
         for name in SIGNALS:
             with self.subTest(name=name):
                 RUNNING.clear()
-                self.tray = main.SystemTray(APP)
-                self.watchdog = self.tray.watchdog
-                self.progress = self.tray.progress
+                self.new_tray()
                 main.handle_signals()
                 self.editor(self.insert(self.disc(num=1)), TITLES)
                 self.run_app(

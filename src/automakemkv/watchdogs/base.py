@@ -5,6 +5,7 @@ Utilities for ripping titles
 
 import logging
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from subprocess import Popen
 
@@ -67,12 +68,33 @@ class BaseWatchdog(QtCore.QThread):
 
         return any(obj.isRunning() for obj in self._mounted)
 
-    def quit(self, *args, **kwargs) -> None:
+    @property
+    def finished_backups(self) -> list[ripper.DiscHandler]:
+        """
+        Handlers that are using a finished backup, which could be deleted
+
+        There are none if backups are never to be deleted.
+
+        """
+
+        return [
+            obj
+            for obj in self._mounted
+            if obj.cleanup
+            and obj.backup_path is not None
+            and obj.backup_path.exists()
+        ]
+
+    def quit(self, *args, delete: Sequence[ripper.DiscHandler] = ()) -> None:
         """
         Stop looking for discs and stop everything that is running
 
         This waits for all threads to finish. All handlers are told to stop
         before waiting for any of them, so that they stop at the same time.
+
+        Keyword arguments:
+            delete (Sequence): Handlers to delete the backup of. Any that have
+                since finished are ignored. All other finished backups are kept
 
         """
 
@@ -85,6 +107,8 @@ class BaseWatchdog(QtCore.QThread):
         for obj in self._mounted:
             self.log.info("%s - Waiting for threads to stop", obj.dev)
             obj.wait()
+            if obj in delete:
+                obj.remove_tmpdir()
             obj.release_tmpdir()
 
     @QtCore.pyqtSlot(object)

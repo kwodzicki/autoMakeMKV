@@ -6,7 +6,10 @@ from PyQt5 import QtCore
 
 from .. import NAME, SETTINGS, LINESEP
 from ..path_utils import CONVENTIONS
+from ..utils import get_size
 from . import widgets
+
+GIGABYTE = 10**9
 
 
 class MissingDirDialog(QtWidgets.QDialog):
@@ -128,6 +131,73 @@ class BackupExists(QtWidgets.QDialog):
         """Turn the button that needs the disc on or off"""
 
         self._disc_button.setEnabled(present)
+
+
+class FinishedBackups(QtWidgets.QDialog):
+    """
+    Ask what to do with finished backups when quitting
+
+    The result is one of the values below. Closing the window, or pressing
+    escape, is the same as cancel, so that never costs a backup or a rip.
+
+    """
+
+    CANCEL = QtWidgets.QDialog.Rejected  # Do not quit
+    KEEP = QtWidgets.QDialog.Accepted
+    DELETE = 2
+
+    def __init__(self, backups: list[Path], name: str = NAME):
+        """
+        Arguments:
+            backups (list): Path to each of the finished backups
+
+        Keyword arguments:
+            name (str): Name of the application
+
+        """
+
+        super().__init__()
+
+        self.setWindowTitle(f"{name}: Keep finished backups?")
+
+        keep = QtWidgets.QPushButton("Keep")
+        keep.setToolTip("Quit and keep the backups to use later")
+        delete = QtWidgets.QPushButton("Delete")
+        delete.setToolTip("Quit and delete the backups listed here")
+        cancel = QtWidgets.QPushButton("Cancel")
+        cancel.setToolTip("Do not quit; rips will carry on")
+
+        self.buttonBox = QtWidgets.QDialogButtonBox()
+        self.buttonBox.addButton(keep, QtWidgets.QDialogButtonBox.AcceptRole)
+        self.buttonBox.addButton(
+            delete,
+            QtWidgets.QDialogButtonBox.DestructiveRole,
+        )
+        self.buttonBox.addButton(cancel, QtWidgets.QDialogButtonBox.RejectRole)
+
+        self.buttonBox.accepted.connect(self.accept)
+        self.buttonBox.rejected.connect(self.reject)
+        delete.clicked.connect(lambda *args: self.done(self.DELETE))
+
+        folders = '\n'.join(
+            f"{path.parent} ({get_size(path) / GIGABYTE:.1f} GB)"
+            for path in backups
+        )
+        message = QtWidgets.QLabel(
+            "These backups are finished, but are still being used:\n\n"
+            f"{folders}\n\n"
+            "Would you like to keep them? If so, you can use them the next "
+            "time\nthat you insert the disc (Use Existing)."
+        )
+
+        self.layout = QtWidgets.QVBoxLayout()
+        self.layout.addWidget(message)
+        self.layout.addWidget(self.buttonBox)
+        self.setLayout(self.layout)
+
+        # Do not rely on the order of the buttons, as enter must never delete
+        keep.setDefault(True)
+        keep.setFocus()
 
 
 class MyQDialog(QtWidgets.QDialog):

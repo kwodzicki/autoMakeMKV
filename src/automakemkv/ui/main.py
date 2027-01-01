@@ -2,6 +2,7 @@ import logging
 import signal
 import sys
 import argparse
+from collections.abc import Sequence
 
 from PyQt5 import QtWidgets
 from PyQt5 import QtCore
@@ -11,6 +12,7 @@ from .. import LOG, STREAM, ROTFILE, NAME, APP_ICON, TRAY_ICON, SETTINGS
 from . import metadata
 from . import progress
 from . import dialogs
+from ..ripper import DiscHandler
 from ..watchdogs import RUNNING
 
 if sys.platform.startswith('linux'):
@@ -153,25 +155,58 @@ class SystemTray(QtWidgets.QSystemTrayIcon):
         if self.watchdog.ripping:
             text = f"{text}\n\nRips that are running will be cancelled."
 
-        self._question = QtWidgets.QMessageBox()
-        self._question.setIcon(QtWidgets.QMessageBox.Warning)
-        self._question.setText(text)
-        self._question.setWindowTitle(f"{self._name} Quit")
-        self._question.setStandardButtons(
+        msg = QtWidgets.QMessageBox()
+        msg.setIcon(QtWidgets.QMessageBox.Warning)
+        msg.setText(text)
+        msg.setWindowTitle(f"{self._name} Quit")
+        msg.setStandardButtons(
             QtWidgets.QMessageBox.Yes
             | QtWidgets.QMessageBox.No
         )
-        res = self._question.exec_()
-        self._question = None
-        if res == QtWidgets.QMessageBox.Yes:
-            self.stop()
+        if self._ask(msg) != QtWidgets.QMessageBox.Yes:
+            return
 
-    def stop(self) -> None:
+        # Backups can finish, or be deleted, while waiting for the answer. So,
+        # only those that were shown to the user can be deleted
+        handlers = self.watchdog.finished_backups
+        if len(handlers) == 0:
+            self.stop()
+            return
+
+        res = self._ask(
+            dialogs.FinishedBackups([obj.backup_path for obj in handlers])
+        )
+        if res == dialogs.FinishedBackups.KEEP:
+            self.stop()
+        elif res == dialogs.FinishedBackups.DELETE:
+            self.stop(delete=handlers)
+
+    def _ask(self, question: QtWidgets.QDialog) -> int:
+        """
+        Open a question about quitting and wait for the answer
+
+        Arguments:
+            question (QDialog): The question to ask
+
+        Returns:
+            int: Result of the dialog
+
+        """
+
+        self._question = question
+        res = question.exec_()
+        self._question = None
+        return res
+
+    def stop(self, delete: Sequence[DiscHandler] = ()) -> None:
         """
         Stop everything and quit the app
 
         Windows are hidden first, as nothing responds while waiting for threads
         to stop. Any that are waiting for an answer are closed by Qt.
+
+        Keyword arguments:
+            delete (Sequence): Handlers to delete the finished backup of
 
         """
 
@@ -185,7 +220,7 @@ class SystemTray(QtWidgets.QSystemTrayIcon):
             widget.hide()
         self.hide()
 
-        self.watchdog.quit()
+        self.watchdog.quit(delete=delete)
         self._app.quit()
 
     def settings_load_check(self):

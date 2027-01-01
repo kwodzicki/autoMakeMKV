@@ -124,6 +124,25 @@ class DevToMount(QtCore.QThread):
         return None
 
 
+def get_size(path: Path) -> int:
+    """
+    Get size of a file, or of all files in a directory
+
+    Arguments:
+        path (Path): File or directory to get size of
+
+    Returns:
+        int: Size in bytes
+
+    """
+
+    if path.is_file():
+        return path.stat().st_size
+    return sum(
+        item.stat().st_size for item in path.rglob('*') if item.is_file()
+    )
+
+
 def load_makemkv_settings() -> dict:
     """
     Load MakeMKV settings file

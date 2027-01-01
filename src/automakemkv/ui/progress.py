@@ -2,14 +2,11 @@ import logging
 import time
 from datetime import timedelta
 
-import re
-from threading import Lock, Event
-from subprocess import Popen
+from pathlib import Path
 
 from PyQt5 import QtWidgets
 from PyQt5 import QtCore
 
-from .. import MAKEMKVCON, MKVMERGE
 from . import utils
 
 MEGABYTE = 10**6
@@ -26,7 +23,6 @@ class ProgressWidget(QtWidgets.QFrame):
     """
 
     CANCEL = QtCore.pyqtSignal()  # dev to cancel rip of
-    NEW_PROCESS = QtCore.pyqtSignal(Popen, str)
     CURRENT_TRACK = QtCore.pyqtSignal(str)
     # First is title type, second is title value
     PROGRESS_TITLE = QtCore.pyqtSignal(str, str)
@@ -36,11 +32,9 @@ class ProgressWidget(QtWidgets.QFrame):
 
     def __init__(
         self,
-        dev: str,
+        dev: Path,
         info: dict,
         full_disc: bool,
-        proc: Popen | None = None,
-        pipe: str | None = None,
     ):
         super().__init__()
 
@@ -53,9 +47,9 @@ class ProgressWidget(QtWidgets.QFrame):
         )
         self.setLineWidth(1)
 
-        self.progress = None
         self.n_titles = 0
         self.current_title = None
+        self.question = None  # Only set while waiting for an answer
         self.dev = dev
         self.info = info
 
@@ -69,7 +63,9 @@ class ProgressWidget(QtWidgets.QFrame):
         else:
             self.metadata = Metadata()
 
-        self.NEW_PROCESS.connect(self.new_process)
+        self.progress = BasicProgressWidget(dev)
+        self.PROGRESS_TITLE.connect(self.progress.progress_title)
+        self.PROGRESS_VALUE.connect(self.progress.progress_value)
 
         self.cancel_but = QtWidgets.QPushButton("Cancel Rip")
         self.cancel_but.clicked.connect(self.cancel)
@@ -77,45 +73,41 @@ class ProgressWidget(QtWidgets.QFrame):
         layout = QtWidgets.QGridLayout()
         layout.addWidget(self.drive, 0, 0)
         layout.addWidget(self.metadata, 5, 0)
+        layout.addWidget(self.progress, 10, 0)
         layout.addWidget(self.cancel_but, 15, 0)
 
         self.setLayout(layout)
 
-        self.new_process(proc, pipe)
-
     def __len__(self):
         return len(self.info)
 
-    @QtCore.pyqtSlot(Popen, str)
-    def new_process(self, proc: Popen, pipe: str):
-        self.log.debug(
-            "%s - Creating new basic widget",
-            self.dev,
-        )
-
-        layout = self.layout()
-
-        if self.progress is not None:
-            layout.removeWidget(self.progress)
-            self.progress.deleteLater()
-
-        self.progress = BasicProgressWidget(self.dev, proc=proc, pipe=pipe)
-        self.PROGRESS_TITLE.connect(self.progress.progress_title)
-        self.PROGRESS_VALUE.connect(self.progress.progress_value)
-
-        layout.addWidget(self.progress, 10, 0)
-
     def cancel(self, *args, **kwargs):
+        """Ask if the rip should be cancelled"""
 
-        message = QtWidgets.QMessageBox()
-        res = message.question(
-            self,
+        self.question = QtWidgets.QMessageBox(
+            QtWidgets.QMessageBox.Question,
             '',
             "Are you sure you want to cancel the rip?",
-            message.Yes | message.No,
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            self,
         )
-        if res == message.Yes:
+        res = self.question.exec_()
+        self.question = None
+        if res == QtWidgets.QMessageBox.Yes:
             self.CANCEL.emit()
+
+    def remove(self) -> None:
+        """
+        Delete the widget and close the question about cancelling, if open
+
+        The rip can finish while waiting for an answer. If the question were
+        left open, then answering it would use this widget after it is deleted.
+
+        """
+
+        if self.question is not None:
+            self.question.done(QtWidgets.QMessageBox.No)
+        self.deleteLater()
 
     @QtCore.pyqtSlot(str)
     def current_track(self, title: str):
@@ -128,6 +120,8 @@ class ProgressWidget(QtWidgets.QFrame):
             title (str): Title number from disc being ripperd
 
         """
+
+        self.progress.reset()
 
         info = self.info.get('titles', {}).get(title, None)
         if info is None:
@@ -142,25 +136,23 @@ class ProgressWidget(QtWidgets.QFrame):
 
 class ProgressDialog(QtWidgets.QWidget):
 
+    # In all of these, dev is the Path of the disc or backup being processed
     # First arg in dev, second is all info
-    MKV_ADD_DISC = QtCore.pyqtSignal(str, dict, bool)
+    MKV_ADD_DISC = QtCore.pyqtSignal(object, dict, bool)
     # Arg is dev of disc to remove
-    MKV_REMOVE_DISC = QtCore.pyqtSignal(str)
-    # Args are dev of disc to attach process to, the Popen object, and the
-    # pipe to read from
-    MKV_NEW_PROCESS = QtCore.pyqtSignal(str, Popen, str)
+    MKV_REMOVE_DISC = QtCore.pyqtSignal(object)
     # First arg is dev, second is track num
-    MKV_CUR_TRACK = QtCore.pyqtSignal(str, str)
+    MKV_CUR_TRACK = QtCore.pyqtSignal(object, str)
     # First arg is dev, second is track num
-    MKV_CUR_DISC = QtCore.pyqtSignal(str, str)
+    MKV_CUR_DISC = QtCore.pyqtSignal(object, str)
     # First arg is dev, second is title type, third is title value
-    MKV_PROGRESS_TITLE = QtCore.pyqtSignal(str, str, str)
+    MKV_PROGRESS_TITLE = QtCore.pyqtSignal(object, str, str)
     # First arg is dev, second is title prog, third is overall prog, fourth
     # is maximum value for progress values
-    MKV_PROGRESS_VALUE = QtCore.pyqtSignal(str, int, int, int)
+    MKV_PROGRESS_VALUE = QtCore.pyqtSignal(object, int, int, int)
 
     # dev of the rip to cancel
-    CANCEL = QtCore.pyqtSignal(str)
+    CANCEL = QtCore.pyqtSignal(object)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -179,7 +171,6 @@ class ProgressDialog(QtWidgets.QWidget):
 
         self.MKV_ADD_DISC.connect(self.mkv_add_disc)
         self.MKV_REMOVE_DISC.connect(self.mkv_remove_disc)
-        self.MKV_NEW_PROCESS.connect(self.mkv_new_process)
         self.MKV_CUR_TRACK.connect(self.mkv_current_track)
         self.MKV_PROGRESS_TITLE.connect(self.mkv_progress_title)
         self.MKV_PROGRESS_VALUE.connect(self.mkv_progress_value)
@@ -187,13 +178,13 @@ class ProgressDialog(QtWidgets.QWidget):
     def __len__(self):
         return len(self.widgets)
 
-    def get_widget(self, dev: str) -> ProgressWidget | None:
+    def get_widget(self, dev: Path) -> ProgressWidget | None:
         """Get ProgressWidget for dev device"""
 
         return self.widgets.get(dev, None)
 
-    @QtCore.pyqtSlot(str, dict, bool)
-    def mkv_add_disc(self, dev: str, info: dict, full_disc: bool):
+    @QtCore.pyqtSlot(object, dict, bool)
+    def mkv_add_disc(self, dev: Path, info: dict, full_disc: bool):
         """Add new disc; creates new ProgressWidget"""
 
         self.log.debug("%s - Disc added", dev)
@@ -205,14 +196,14 @@ class ProgressDialog(QtWidgets.QWidget):
         self.show()
         self.adjustSize()
 
-    @QtCore.pyqtSlot(str)
-    def mkv_remove_disc(self, dev: str) -> None:
+    @QtCore.pyqtSlot(object)
+    def mkv_remove_disc(self, dev: Path) -> None:
         """Remove disc; removes existing ProgressWidget"""
 
         widget = self.widgets.pop(dev, None)
         if widget is not None:
             self.layout.removeWidget(widget)
-            widget.deleteLater()
+            widget.remove()
             self.log.debug("%s - Disc removed", dev)
 
         if len(self.widgets) == 0:
@@ -220,18 +211,8 @@ class ProgressDialog(QtWidgets.QWidget):
         else:
             self.adjustSize()
 
-    @QtCore.pyqtSlot(str, Popen, str)
-    def mkv_new_process(self, dev: str, proc: Popen, pipe: str) -> None:
-        """Update process to parse progress from"""
-
-        widget = self.get_widget(dev)
-        if widget is None:
-            return
-        self.log.debug("%s - Setting new parser process", dev)
-        widget.NEW_PROCESS.emit(proc, pipe)
-
-    @QtCore.pyqtSlot(str, str)
-    def mkv_current_track(self, dev: str, title: str) -> None:
+    @QtCore.pyqtSlot(object, str)
+    def mkv_current_track(self, dev: Path, title: str) -> None:
         """Update current track for device"""
 
         widget = self.get_widget(dev)
@@ -240,8 +221,8 @@ class ProgressDialog(QtWidgets.QWidget):
         self.log.debug("%s - Setting current track: %s", dev, title)
         widget.CURRENT_TRACK.emit(title)
 
-    @QtCore.pyqtSlot(str, str, str)
-    def mkv_progress_title(self, dev: str, mtype: str, text: str) -> None:
+    @QtCore.pyqtSlot(object, str, str)
+    def mkv_progress_title(self, dev: Path, mtype: str, text: str) -> None:
         """Update title for progress for device"""
 
         widget = self.get_widget(dev)
@@ -249,10 +230,10 @@ class ProgressDialog(QtWidgets.QWidget):
             return
         widget.PROGRESS_TITLE.emit(mtype, text)
 
-    @QtCore.pyqtSlot(str, int, int, int)
+    @QtCore.pyqtSlot(object, int, int, int)
     def mkv_progress_value(
         self,
-        dev: str,
+        dev: Path,
         current: int,
         total: int,
         maximum: int,
@@ -281,15 +262,9 @@ class BasicProgressWidget(QtWidgets.QWidget):
 
     """
 
-    CANCEL = QtCore.pyqtSignal(str)  # dev to cancel rip of
-    NEW_PROCESS = QtCore.pyqtSignal(Popen, str)
+    CANCEL = QtCore.pyqtSignal(object)  # dev to cancel rip of
 
-    def __init__(
-        self,
-        dev: str,
-        proc: Popen | None = None,
-        pipe: str | None = None,
-    ):
+    def __init__(self, dev: Path):
         super().__init__()
 
         self.log = logging.getLogger(__name__)
@@ -339,31 +314,6 @@ class BasicProgressWidget(QtWidgets.QWidget):
 
         self.setLayout(layout)
 
-        self.thread = ProgressParser(dev, proc, pipe=pipe)
-        self.thread.PROGRESS_TITLE.connect(self.progress_title)
-        self.thread.PROGRESS_VALUE.connect(self.progress_value)
-
-        self.thread.start()
-
-        self.NEW_PROCESS.connect(self.new_process)
-
-    @QtCore.pyqtSlot(Popen, str)
-    def new_process(self, proc: Popen, pipe: str):
-        """
-        Handler for new disc scan process
-
-        Arguments:
-            proc (Popen): Popen object of makemkvcon scan
-            pipe (str): Not used; just input empty string
-
-        """
-
-        self.log.debug(
-            "%s - Updating process for parsing progress",
-            self.dev,
-        )
-        self.thread.update_proc_pipe(proc=proc, pipe=pipe)
-
     @QtCore.pyqtSlot(str, str)
     def progress_title(self, mtype: str, text: str):
 
@@ -378,11 +328,6 @@ class BasicProgressWidget(QtWidgets.QWidget):
     @QtCore.pyqtSlot(int, int, int)
     def progress_value(self, current: int, total: int, maximum: int):
 
-        if maximum == -1:
-            self.track_prog.setValue(self.track_prog.maximum())
-            self.disc_prog.setValue(self.disc_prog.maximum())
-            return
-
         self.track_prog.setMaximum(maximum)
         self.track_prog.setValue(current)
         self._track_frac = current / maximum
@@ -391,9 +336,20 @@ class BasicProgressWidget(QtWidgets.QWidget):
         self.disc_prog.setValue(total)
         self._disc_frac = total / maximum
 
-    def wait(self):
-        if self.thread is not None:
-            self.thread.wait()
+    def reset(self) -> None:
+        """Clear all progress, so that is ready for a new title"""
+
+        self._track_t = self._disc_t = None
+        self._track_frac = self._disc_frac = 0.0
+        self.track_prog.reset()
+        self.disc_prog.reset()
+        for label in (
+            self.track_label,
+            self.track_time,
+            self.disc_label,
+            self.disc_time,
+        ):
+            label.setText('')
 
     def close(self, *args, **kwargs):
         """Overload to ensure timer thread stopped"""
@@ -454,127 +410,6 @@ class BasicProgressWidget(QtWidgets.QWidget):
         elapsed = timedelta(seconds=round(elapsed))
         text.append(f"Elapsed: {elapsed}")
         label.setText(" / ".join(text))
-
-
-class ProgressParser(QtCore.QThread):
-    """
-    Parse MakeMKV progress messages in thread
-
-    """
-
-    PROGRESS_TITLE = QtCore.pyqtSignal(str, str)
-    PROGRESS_VALUE = QtCore.pyqtSignal(int, int, int)
-
-    def __init__(
-        self,
-        dev: str,
-        proc: Popen | None = None,
-        pipe: str | None = None,
-    ):
-        super().__init__()
-        self.log = logging.getLogger(__name__)
-        self.dev = dev
-        self.t0 = None
-
-        self._lock = Lock()
-        self._event = Event()
-        self._proc = None
-        self._pipe = None
-        self._cli = ''
-
-        self.update_proc_pipe(proc=proc, pipe=pipe or 'stdout')
-
-    @property
-    def cli(self) -> str:
-        with self._lock:
-            return self._cli
-
-    @property
-    def proc(self):
-        with self._lock:
-            return self._proc
-
-    @property
-    def pipe(self):
-        with self._lock:
-            return self._pipe
-
-    def wait(self):
-        self.log.debug("%s - Forgetting the process and waiting", self.dev)
-        self.update_proc_pipe(proc=None)
-        self._event.set()  # Ensure that the thread starts/exits before wait
-        super().wait()
-
-    def run(self):
-        """
-        Parse subprocess output in separate thread
-
-        """
-
-        self._event.wait()  # Wait for event to be set; is set when proc set
-        while self.proc is not None and self.proc.poll() is None:
-
-            pipe = getattr(self.proc, self.pipe, None)
-            if pipe is None:
-                continue
-
-            if self.t0 is None:
-                self.t0 = time.monotonic()
-
-            try:
-                line = pipe.readline()
-            except Exception:
-                continue
-
-            if MAKEMKVCON in self.cli:
-                self.parse_makemkvcon(line)
-            elif MKVMERGE in self.cli:
-                self.parse_mkvmerge(line)
-            else:
-                self.log.debug(
-                    "%s - Parser not implemented for: %s",
-                    self.dev,
-                    self.cli,
-                )
-
-        self.PROGRESS_VALUE.emit(-1, -1, -1)
-        self.log.debug("%s - Progress processor thread dead", self.dev)
-
-    def update_proc_pipe(self, proc=None, pipe=None):
-        with self._lock:
-            self._pipe = pipe
-            self._proc = proc
-            if proc is not None:
-                self._cli = proc.args[0]
-                self._event.set()
-            else:
-                self._cli = ''
-
-    def parse_makemkvcon(self, line):
-        """
-        Parse information from makemkvcon
-
-        """
-
-        mtype, *vals = line.split(':')
-        vals = ":".join(vals).split(',')
-
-        if mtype == 'PRGV':
-            current, total, maximum = map(int, vals)
-            self.PROGRESS_VALUE.emit(current, total, maximum)
-            return
-
-        self.PROGRESS_TITLE.emit(
-            mtype,
-            vals[-1].rstrip().strip('"'),
-        )
-
-    def parse_mkvmerge(self, line):
-        mm = re.search(r'Progress:\s*(\d+)%', line)
-        if not mm:
-            return
-        prog = int(mm.group(1))
-        self.PROGRESS_VALUE.emit(prog, int(prog / 2), 100)
 
 
 class Metadata(QtWidgets.QWidget):

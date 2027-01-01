@@ -4,84 +4,65 @@ from logging.handlers import RotatingFileHandler
 import os
 import sys
 import shutil
+from pathlib import Path
 from importlib.metadata import metadata as pkg_metadata
 
 from . import settings
 
-UUID_ROOT = "/dev/disk/by-uuid"
-LABEL_ROOT = "/dev/disk/by-label"
+LINESEP = os.linesep
+
+UUID_ROOT = Path("/dev/disk/by-uuid")
+LABEL_ROOT = Path("/dev/disk/by-label")
 
 NAME = 'autoMakeMKV'
 
-RESOURCES = os.path.join(
-    os.path.dirname(
-        os.path.abspath(__file__)
-    ),
-    'resources',
-)
+PKG_DIR = Path(__file__).resolve().parent
+RESOURCES = PKG_DIR / 'resources'
 
-HOMEDIR = os.path.expanduser('~')
-OUTDIR = os.path.join(HOMEDIR, 'Videos')
-DBDIR = os.path.join(
-    HOMEDIR,
-    f".{__name__}DB",
-)
+HOMEDIR = Path('~').expanduser()
+OUTDIR = HOMEDIR / 'Videos'
+DBDIR = HOMEDIR / f".{__name__}DB"
 
-TRAY_ICON = os.path.join(RESOURCES, "tray_icon.png")
+TRAY_ICON = RESOURCES / "tray_icon.png"
 if sys.platform.startswith('linux'):
-    APPDIR = os.path.join(
-        HOMEDIR,
-        'Library',
-        'Application Support',
-        __name__,
-    )
+    APPDIR = HOMEDIR / 'Library' / 'Application Support' / __name__
     MAKEMKVCON = shutil.which('makemkvcon')
     MKVMERGE = shutil.which('mkvmerge')
-    APP_ICON = os.path.join(RESOURCES, "app_icon_linux.png")
+    APP_ICON = RESOURCES / "app_icon_linux.png"
 elif sys.platform.startswith('win'):
-    APPDIR = os.path.join(
-        HOMEDIR,
-        'AppData',
-        'Local',
-        __name__,
-    )
+    APPDIR = HOMEDIR / 'AppData' / 'Local' / __name__
     SEARCH_DIRS = [
         os.environ.get("ProgramFiles", r"C:\Program Files"),
         os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
         os.environ.get("LOCALAPPDATA", r"C:\Users\%USERNAME%\AppData\Local"),
         os.environ.get("ProgramData", r"C:\ProgramData"),
     ]
-    path = os.pathsep.join(
-        [os.path.join(root, 'MakeMKV') for root in SEARCH_DIRS]
-    )
-    MAKEMKVCON = shutil.which('makemkvcon64', path=path)
 
-    path = os.pathsep.join(
-        [os.path.join(root, 'MKVToolNix') for root in SEARCH_DIRS]
-    )
-    MKVMERGE = shutil.which('mkvmerge', path=path)
-    APP_ICON = os.path.join(RESOURCES, "app_icon_windows.png")
+    makemkv_search_paths = []
+    mkvmerge_search_paths = []
+    for root in SEARCH_DIRS:
+        root = Path(root)
+        makemkv_search_paths.append(str(root / 'MakeMKV'))
+        mkvmerge_search_paths.append(str(root / 'MKVToolNix'))
+
+    makemkv_search_paths = os.pathsep.join(makemkv_search_paths)
+    mkvmerge_search_paths = os.pathsep.join(mkvmerge_search_paths)
+
+    MAKEMKVCON = shutil.which('makemkvcon64', path=makemkv_search_paths)
+    MKVMERGE = shutil.which('mkvmerge', path=mkvmerge_search_paths)
+    APP_ICON = RESOURCES / "app_icon_windows.png"
 else:
     raise Exception(
         f"System platform '{sys.platform}' not currently supported"
     )
 
-LOGDIR = os.path.join(
-    APPDIR,
-    'logs',
-)
+LOGDIR = APPDIR / 'logs'
 
-os.makedirs(APPDIR, exist_ok=True)
-os.makedirs(LOGDIR, exist_ok=True)
+APPDIR.mkdir(parents=True, exist_ok=True)
+LOGDIR.mkdir(parents=True, exist_ok=True)
 
-TEST_DATA_FILE = os.path.join(
-    APPDIR,
-    'testing.txt',
-)
-SETTINGS_FILE = os.path.join(
-    APPDIR,
-    'settings.json',
-)
+TEST_DATA_FILE = APPDIR / 'testing.txt'
+SETTINGS_FILE = APPDIR / 'settings.json'
 
 LOG = logging.getLogger(__name__)
 LOG.setLevel(logging.DEBUG)
@@ -95,7 +76,7 @@ STREAM.setFormatter(
 )
 
 ROTFILE = RotatingFileHandler(
-    os.path.join(LOGDIR, f"{__name__}.log"),
+    LOGDIR / f"{__name__}.log",
     maxBytes=500*2**10,
     backupCount=5,
 )

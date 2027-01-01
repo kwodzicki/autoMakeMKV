@@ -6,13 +6,14 @@ Utilities for running MakeMKV
 import logging
 import re
 
+from functools import partial
+from pathlib import Path
 from threading import Event
 from subprocess import (
-    check_output,
     Popen,
     PIPE,
+    STDOUT,
     TimeoutExpired,
-    CalledProcessError,
 )
 
 from PyQt5 import QtCore
@@ -21,6 +22,7 @@ from . import MAKEMKVCON
 from .mkv_lookup import AP
 
 DEVICE_MSG = 'DRV:'
+PROGRESS_MSG = 'PRG'
 SANITIZE = (
     DEVICE_MSG,
     'MSG:1004',
@@ -34,7 +36,7 @@ DEFAULT_KWARGS = {
     'noscan': True,
     'minlength': 0,
     'messages': '-stdout',
-    'progress': '-stderr',
+    'progress': '-same',  # Write to same place as messages
 }
 
 SWITCHES = ('noscan', 'robot', 'decrypt')
@@ -44,6 +46,7 @@ COMPLETE_PATTERN = 'Copy Complete'
 FAIL_PATTERN = 'Backup failed'
 BACKUP_EXISTS_PATTERN = 'already contains a backup'
 RESULTS_PREFIX = ("MSG:5004", "MSG:5037")
+LOOKUP_TIMEOUT = 60.0  # Timeout to wait for list of drives
 
 
 class MakeMKVThread(QtCore.QThread):
@@ -54,16 +57,21 @@ class MakeMKVThread(QtCore.QThread):
 
     """
 
-    # Send the dev device that failed and the info about disc
-    FAILURE = QtCore.pyqtSignal(str)
-    SUCCESS = QtCore.pyqtSignal(str)
+    # Path of the output file/directory; is dev device if disc scan failed
+    FAILURE = QtCore.pyqtSignal(object)
+    SUCCESS = QtCore.pyqtSignal(object)
     CANCEL = QtCore.pyqtSignal()
+    # First is title type, second is title text
+    PROGRESS_TITLE = QtCore.pyqtSignal(str, str)
+    # First is title progress, second is overall progress, third is maximum
+    # value for progress values
+    PROGRESS_VALUE = QtCore.pyqtSignal(int, int, int)
 
     def __init__(
         self,
         command: str,
         title: str | None = None,
-        output: str | None = None,
+        output: Path | None = None,
         **opts,
     ):
         """
@@ -91,8 +99,8 @@ class MakeMKVThread(QtCore.QThread):
         self._failure = False
         self._success = False
         self._backup_exists = False
+        self._cancelled = Event()
 
-        self.started = Event()
         self.command = command
         self.source = self._parse_source(opts)
         self.title = title
@@ -104,9 +112,8 @@ class MakeMKVThread(QtCore.QThread):
         """
         Parse source and check is valid for command
 
-        For the 'backup' command, the source must be 'disc'. So, we check
-        here that were are using the disc id. If not, we can get the disc id
-        from a dev device. Otherwise, have to throw and error
+        For the 'backup' command, the source must be 'disc' or 'dev'. The disc
+        id for a dev device is looked up when the command is run, as is slow.
 
         """
 
@@ -134,32 +141,91 @@ class MakeMKVThread(QtCore.QThread):
         if source[0] == 'dev':
             self._dev = source[1]
 
-        # If command is NOT backup or the type IS disc, then return source
-        if self.command != 'backup' or source[0] == 'disc':
+        # If command is NOT backup or can backup from type, then return source
+        if self.command != 'backup' or source[0] in ('disc', 'dev'):
             return source
 
-        # If made here and is NOT dev, then don't know what to do!
-        if source[0] != 'dev':
-            self.log.critical(
-                "%s -  Cannot backup from '%s' device",
-                source[1],
-                source[0],
-            )
-            self.command = None
-            return None
+        # If made here, then don't know what to do!
+        self.log.critical(
+            "%s -  Cannot backup from '%s' device",
+            source[1],
+            source[0],
+        )
+        self.command = None
+        return None
 
-        # If here, try to look up disc number from dev
-        lookup = _dev_to_disc()
-        dev = source[1]
+    def _find_disc(self) -> bool:
+        """
+        Change source from dev device to disc id, as is required for backup
+
+        Returns:
+            bool: True if source can be used, False if drive was not found or
+                was cancelled
+
+        """
+
+        if self.command != 'backup' or self.source[0] != 'dev':
+            return True
+
+        lookup = self._dev_to_disc()
+        dev = str(self.source[1])  # Keys are text from makemkvcon output
+        if self._cancelled.is_set():
+            self.log.info("%s - Cancelled while looking for drive", dev)
+            return False
+
         if dev not in lookup:
             self.log.critical(
                 "%s - Failed to find dev in disc list from makemkvcon",
                 dev,
             )
-            self.command = None
-            return None
+            return False
 
-        return ['disc', lookup[dev]]
+        self.source = ['disc', lookup[dev]]
+        return True
+
+    def _dev_to_disc(self) -> dict[str, str]:
+        """
+        Get dict of dev devices to MakeMKV disc ids
+
+        """
+
+        self._start([MAKEMKVCON, '--robot', '--noscan', 'info', 'disc'])
+        try:
+            info, _ = self.proc.communicate(timeout=LOOKUP_TIMEOUT)
+        except TimeoutExpired:
+            self.proc.kill()
+            info, _ = self.proc.communicate()
+        self.proc = None  # Rip has not started
+
+        output = {}
+        for line in info.splitlines():
+            if not line.startswith(DEVICE_MSG):
+                continue
+            vals = line.removeprefix(DEVICE_MSG).split(',')
+            dev = vals[-1].strip('"')
+            if dev != '':
+                output[dev] = vals[0]
+
+        return output
+
+    def _start(self, cmd: list[str]) -> None:
+        """
+        Start a program so that it can be stopped by cancel()
+
+        Arguments:
+            cmd (list): Program to run and its arguments
+
+        """
+
+        self.proc = Popen(
+            cmd,
+            universal_newlines=True,
+            stdout=PIPE,
+            stderr=STDOUT,
+        )
+        # Process did not exist yet if cancelled while it was being started
+        if self._cancelled.is_set():
+            self.proc.kill()
 
     def _check_type(self, source):
         if self.source is None:
@@ -206,20 +272,6 @@ class MakeMKVThread(QtCore.QThread):
             return self.proc.returncode
         return None
 
-    @property
-    def stdout(self):
-        if self.proc is None:
-            return None
-
-        return self.proc.stdout
-
-    @property
-    def stderr(self):
-        if self.proc is None:
-            return None
-
-        return self.proc.stderr
-
     def makemkvcon(self):
         """
         Run the makemkvcon command
@@ -231,6 +283,9 @@ class MakeMKVThread(QtCore.QThread):
 
         if self.source is None:
             self.log.error("No source defined!")
+            return
+
+        if not self._find_disc():
             return
 
         opts = []
@@ -252,7 +307,7 @@ class MakeMKVThread(QtCore.QThread):
         if self.title is not None:
             cmd.append(self.title)
         if self.output is not None:
-            cmd.append(self.output)
+            cmd.append(str(self.output))
 
         self.log.debug(
             "%s - Running command : %s",
@@ -260,18 +315,69 @@ class MakeMKVThread(QtCore.QThread):
             ' '.join(cmd),
         )
 
-        self.proc = Popen(
-            cmd,
-            universal_newlines=True,
-            stdout=PIPE,
-            stderr=PIPE,
-        )
-        self.started.set()
+        self._start(cmd)
 
     def run(self):
         """Method to run in thread"""
 
         pass
+
+    def read_output(self) -> None:
+        """
+        Parse all output from the process and wait for it to finish
+
+        Lines that can't be parsed are skipped, as the last line may be cut
+        short if the process is stopped while writing.
+
+        """
+
+        if self.proc is None:
+            return
+
+        with self.proc:  # Closes the pipe and waits for process to finish
+            for line in self.proc.stdout:
+                line = line.rstrip()
+                try:
+                    if line.startswith(PROGRESS_MSG):
+                        self.parse_progress(line)
+                    else:
+                        self.parse_line(line)
+                except ValueError as err:
+                    self.log.warning(
+                        "%s - Failed to parse line '%s': %s",
+                        self.source[1],
+                        line,
+                        err,
+                    )
+
+    def parse_progress(self, line: str) -> None:
+        """
+        Parse progress message and emit signal to update progress
+
+        Arguments:
+            line (str): Progress message from makemkvcon
+
+        """
+
+        mtype, vals = line.split(':', 1)
+        if mtype == 'PRGV':
+            current, total, maximum = map(int, vals.split(','))
+            self.PROGRESS_VALUE.emit(current, total, maximum)
+            return
+
+        _, _, text = vals.split(',', 2)
+        self.PROGRESS_TITLE.emit(mtype, text.strip('"'))
+
+    def parse_line(self, line: str) -> None:
+        """
+        Parse any line that is not a progress message
+
+        Arguments:
+            line (str): Line of output from makemkvcon
+
+        """
+
+        self.check_result(line)
 
     def check_result(self, line: str) -> str:
 
@@ -295,18 +401,25 @@ class MakeMKVThread(QtCore.QThread):
     @QtCore.pyqtSlot()
     def cancel(self):
         """Kill the MakeMKV Process"""
+        # Must be set before checking for process; see _start()
+        self._cancelled.set()
+        if self.source is None:  # Never started, so nothing to kill
+            return
+
         self.log.info('%s - Cancel request', self.source[1])
-        if self.proc:
+        proc = self.proc  # Thread clears this after looking for the drive
+        if proc:
             self.log.info('%s - Killing process', self.source[1])
-            self.proc.kill()
+            proc.kill()
 
 
 class MakeMKVRip(MakeMKVThread):
 
-    FINISHED = QtCore.pyqtSignal(str)
+    # Path of the output file/directory
+    FINISHED = QtCore.pyqtSignal(object)
     EJECT_DISC = QtCore.pyqtSignal()
 
-    def __init__(self, command: str, pipe: str | None = None, **kwargs):
+    def __init__(self, command: str, **kwargs):
         kwargs = {
             **DEFAULT_KWARGS,
             **kwargs,
@@ -316,26 +429,32 @@ class MakeMKVRip(MakeMKVThread):
 
         self._result = None
 
-        self.pipe = pipe or 'stderr'
-
     @property
     def result(self):
         return self._result
 
-    def monitor_proc(self):
+    def connect_progress(self, progress, source: Path) -> None:
+        """
+        Send progress of this thread to the main progress widget
 
-        if self.proc is None:
-            return
+        Arguments:
+            progress: Main progress widget
+            source (Path): The disc or backup that the progress is for
 
-        for line in iter(self.stdout.readline, ''):
-            self.log.debug(
-                "%s - %s",
-                self.source[1],
-                line.rstrip(),
-            )
-            self.check_result(line)
-        self.proc.wait()
-        self.proc.communicate()
+        """
+
+        self.PROGRESS_TITLE.connect(
+            partial(progress.MKV_PROGRESS_TITLE.emit, source)
+        )
+        self.PROGRESS_VALUE.connect(
+            partial(progress.MKV_PROGRESS_VALUE.emit, source)
+        )
+
+    def parse_line(self, line: str) -> None:
+        """Log line and check it for the result of the rip"""
+
+        self.log.debug("%s - %s", self.source[1], line)
+        super().parse_line(line)
 
 
 class MakeMKVInfo(MakeMKVThread):
@@ -351,9 +470,9 @@ class MakeMKVInfo(MakeMKVThread):
 
     def __init__(
         self,
-        dev: str,
+        dev: Path,
         discid: str,
-        dbdir: str | None = None,
+        dbdir: Path | None = None,
         **kwargs,
     ):
         kwargs = {
@@ -381,26 +500,24 @@ class MakeMKVInfo(MakeMKVThread):
         and iterate over the output from the command
         line by line, parsing each line.
 
-        Message lines are put on a Queue() object so
+        Messages and progress are sent using signals so
         that GUI is updated as scanning disc.
         Title/stream information is parsed and appended
         to a dictionary for later use.
 
         """
 
-        # Start scanning disc
-        self.makemkvcon()
-
-        self.log.debug("%s - Streaming data from stdout", self.dev)
-        for line in iter(self.stdout.readline, ''):
-            self.parse_line(line)
-            self.check_result(line)
-
-        self.proc.wait()
-        self.proc.communicate()
+        try:
+            self.makemkvcon()  # Start scanning disc
+            self.read_output()
+        except Exception as err:
+            self.log.exception("%s - Failed to scan disc: %s", self.dev, err)
+            self.FAILURE.emit(self.dev)
 
     def parse_line(self, line: str) -> None:
         """Parse lines from makemkvcon"""
+
+        super().parse_line(line)
 
         infoType, *data = line.strip().split(':')
         data = ':'.join(data)
@@ -433,37 +550,3 @@ class MakeMKVInfo(MakeMKVThread):
                 tt[stream] = {}
             if sid in AP:
                 tt[stream][AP[sid]] = val.strip('"')
-
-
-def _dev_to_disc(timeout: float | int = 60.0) -> dict:
-    """
-    Get dict of dev devices to MakeMKV disc ids
-
-    """
-
-    log = logging.getLogger(__name__)
-
-    output = {}
-    try:
-        info = check_output(
-            [MAKEMKVCON, '--robot', '--noscan', 'info', 'disc'],
-            timeout=timeout,
-        )
-    except TimeoutExpired as err:
-        info = err.output
-    except CalledProcessError as err:
-        info = err.output
-    except Exception as err:
-        log.error("Failed to get disc ids from MakeMKV: %s", err)
-        return output
-
-    for line in info.decode().splitlines():
-        if not line.startswith(DEVICE_MSG):
-            continue
-        info = line.strip(DEVICE_MSG).split(',')
-        dev = info[-1].strip('"')
-        if dev == '':
-            continue
-        output[dev] = info[0]
-
-    return output

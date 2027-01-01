@@ -10,6 +10,8 @@ program suite.
 """
 
 import logging
+from collections.abc import Iterator
+from pathlib import Path
 
 from . import video_utils, plex
 
@@ -20,14 +22,14 @@ CONVENTIONS = [
 
 
 def outfile(
-    outdir: str,
+    outdir: Path,
     info: dict,
     ext: str = '.mkv',
     everything: bool = False,
     extras: bool = False,
     convention: str | None = None,
     **kwargs,
-) -> tuple:
+) -> Iterator[tuple[str, Path]]:
     """
     General output file namer
 
@@ -38,7 +40,7 @@ def outfile(
     dict.
 
     Arguments:
-        outdir (str) : File output directory
+        outdir (Path) : File output directory
         info (dict) : Information about all tracks on disc
             that are flagged for ripping.
         ext (str) : File extension to use

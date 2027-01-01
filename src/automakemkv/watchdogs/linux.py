@@ -4,6 +4,7 @@ Utilities for ripping titles
 """
 
 import logging
+from pathlib import Path
 
 import pyudev
 
@@ -89,7 +90,8 @@ class Watchdog(BaseWatchdog):
                 continue
 
             if device.properties.get(READY, '') == '0':
-                self.log.debug("%s - Drive is ejectecd", dev)
+                self.log.debug("%s - Drive is ejected", dev)
+                self.HANDLE_EJECT.emit(Path(dev))
                 continue
 
             if device.properties.get(CHANGE, '') != '1':
@@ -108,4 +110,4 @@ class Watchdog(BaseWatchdog):
                 continue
 
             self.log.debug("%s - Finished mounting", dev)
-            self.HANDLE_INSERT.emit(dev)
+            self.HANDLE_INSERT.emit(Path(dev))

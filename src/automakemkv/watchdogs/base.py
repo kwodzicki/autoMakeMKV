@@ -5,6 +5,8 @@ Utilities for ripping titles
 
 import logging
 import sys
+from collections.abc import Sequence
+from pathlib import Path
 from subprocess import Popen
 
 from PyQt5 import QtCore
@@ -33,15 +35,16 @@ class BaseWatchdog(QtCore.QThread):
 
     """
 
-    HANDLE_INSERT = QtCore.pyqtSignal(str)
-    HANDLE_EJECT = QtCore.pyqtSignal(str)
+    # Path of the dev device
+    HANDLE_INSERT = QtCore.pyqtSignal(object)
+    HANDLE_EJECT = QtCore.pyqtSignal(object)
     EJECT_DISC = QtCore.pyqtSignal()
 
     def __init__(
         self,
         progress,
         *args,
-        root: str = UUID_ROOT,
+        root: Path = UUID_ROOT,
         cleanup: bool = True,
         **kwargs,
     ):
@@ -49,6 +52,7 @@ class BaseWatchdog(QtCore.QThread):
         self.log = logging.getLogger(__name__)
 
         self.HANDLE_INSERT.connect(self.handle_insert)
+        self.HANDLE_EJECT.connect(self.handle_eject)
 
         self._cleanup = cleanup
         self._mounted = []
@@ -58,11 +62,60 @@ class BaseWatchdog(QtCore.QThread):
         self.progress = progress
         self.root = root
 
-    def quit(self, *args, **kwargs):
-        RUNNING.set()
+    @property
+    def ripping(self) -> bool:
+        """If any disc is being ripped or has titles being extracted"""
 
-    @QtCore.pyqtSlot(str)
-    def rip_failure(self, fname: str):
+        return any(obj.isRunning() for obj in self._mounted)
+
+    @property
+    def finished_backups(self) -> list[ripper.DiscHandler]:
+        """
+        Handlers that are using a finished backup, which could be deleted
+
+        There are none if backups are never to be deleted.
+
+        """
+
+        return [
+            obj
+            for obj in self._mounted
+            if obj.cleanup
+            and obj.backup_path is not None
+            and obj.backup_path.exists()
+        ]
+
+    def quit(self, *args, delete: Sequence[ripper.DiscHandler] = ()) -> None:
+        """
+        Stop looking for discs and stop everything that is running
+
+        This waits for all threads to finish. All handlers are told to stop
+        before waiting for any of them, so that they stop at the same time.
+
+        Keyword arguments:
+            delete (Sequence): Handlers to delete the backup of. Any that have
+                since finished are ignored. All other finished backups are kept
+
+        """
+
+        RUNNING.set()
+        self.wait()
+
+        for obj in self._mounted:
+            obj.close()
+
+        for obj in self._mounted:
+            self.log.info("%s - Waiting for threads to stop", obj.dev)
+            obj.wait()
+            if obj in delete:
+                obj.remove_tmpdir()
+            obj.release_tmpdir()
+
+    @QtCore.pyqtSlot(object)
+    def rip_failure(self, fname: Path):
+
+        if RUNNING.is_set():
+            return
 
         sender = self.sender()
         sender.wait()  # Wait for thread to finish
@@ -79,12 +132,15 @@ class BaseWatchdog(QtCore.QThread):
             self._failure.remove(obj)
         obj.deleteLater()
 
-    @QtCore.pyqtSlot(str)
-    def rip_success(self, fname: str):
+    @QtCore.pyqtSlot(object)
+    def rip_success(self, fname: Path):
         """
         Display dialog to signal failed rip
 
         """
+
+        if RUNNING.is_set():
+            return
 
         sender = self.sender()
         sender.wait()  # Wait for thread to finish
@@ -124,8 +180,14 @@ class BaseWatchdog(QtCore.QThread):
 
         sender.deleteLater()
 
-    @QtCore.pyqtSlot(str)
-    def handle_insert(self, dev: str):
+    @QtCore.pyqtSlot(object)
+    def handle_insert(self, dev: Path):
+
+        if RUNNING.is_set():
+            return
+
+        # The last disc must be out, even if the drive did not report it
+        self.handle_eject(dev)
 
         obj = ripper.DiscHandler(
             dev,
@@ -138,14 +200,47 @@ class BaseWatchdog(QtCore.QThread):
         obj.SUCCESS.connect(self.rip_success)
         obj.FINISHED.connect(self.rip_finished)
         obj.EJECT_DISC.connect(self.eject_disc)
+        obj.IDENTIFIED.connect(self.disc_identified)
         self._mounted.append(obj)
+
+    @QtCore.pyqtSlot(object)
+    def handle_eject(self, dev: Path) -> None:
+        """Tell handlers for the drive that their disc is out"""
+
+        for obj in list(self._mounted):
+            if obj.dev == dev:
+                obj.disc_removed()
+
+    @QtCore.pyqtSlot()
+    def disc_identified(self) -> None:
+        """
+        Check for windows still open for discs that were in the same drive
+
+        If the same disc was put back, then it is given back to the handler
+        that is waiting for it, and the new handler is not needed.
+
+        """
+
+        sender = self.sender()
+        for obj in list(self._mounted):
+            if obj is sender or obj.dev != sender.dev or not obj.waiting:
+                continue
+
+            if obj.hashid == sender.hashid and sender.has_disc:
+                sender.disc_removed()
+                obj.disc_returned()
+            else:
+                obj.disc_replaced()
 
     @QtCore.pyqtSlot()
     def eject_disc(self) -> None:
         """
-        Eject the disc
+        Eject the disc, unless quitting
 
         """
+
+        if RUNNING.is_set():
+            return
 
         dev = self.sender().dev
         self.log.debug("%s - Ejecting disc", dev)

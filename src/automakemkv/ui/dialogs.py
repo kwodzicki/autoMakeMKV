@@ -1,11 +1,15 @@
-import os
+from functools import partial
+from pathlib import Path
 
 from PyQt5 import QtWidgets
 from PyQt5 import QtCore
 
-from .. import NAME, SETTINGS
+from .. import NAME, SETTINGS, LINESEP
 from ..path_utils import CONVENTIONS
+from ..utils import get_size
 from . import widgets
+
+GIGABYTE = 10**9
 
 
 class MissingDirDialog(QtWidgets.QDialog):
@@ -24,13 +28,13 @@ class MissingDirDialog(QtWidgets.QDialog):
         self.layout = QtWidgets.QVBoxLayout()
         message = (
             "Could not find the requested output directory: ",
-            os.linesep,
+            LINESEP,
             outdir,
-            os.linesep,
+            LINESEP,
             "Would you like to select a new one?",
         )
         message = QtWidgets.QLabel(
-            os.linesep.join(message)
+            LINESEP.join(message)
         )
         self.layout.addWidget(message)
         self.layout.addWidget(self.buttonBox)
@@ -38,7 +42,30 @@ class MissingDirDialog(QtWidgets.QDialog):
 
 
 class BackupExists(QtWidgets.QDialog):
-    def __init__(self, output: str, name: str = NAME):
+    """
+    Ask if an existing backup should be used
+
+    The result is one of the values below. Closing the window, or pressing
+    escape, is not the same as either button, so that never costs a backup.
+
+    """
+
+    CANCEL = QtWidgets.QDialog.Rejected
+    USE_EXISTING = QtWidgets.QDialog.Accepted
+    USE_DISC = 2  # Create new backup or rip from disc
+
+    def __init__(self, output: Path, name: str = NAME, single: bool = False):
+        """
+        Arguments:
+            output (Path): Path to the existing backup
+
+        Keyword arguments:
+            name (str): Name of the application
+            single (bool): If set, then only one title is to be ripped. So,
+                the other option is to rip from disc, not to create a backup
+
+        """
+
         super().__init__()
 
         self._name = name
@@ -53,8 +80,20 @@ class BackupExists(QtWidgets.QDialog):
             "May fail if backup was incomplete"
         )
 
-        new_backup = QtWidgets.QPushButton("Create New Backup")
-        new_backup.setToolTip("Remove old existing backup and create new one")
+        if single:
+            other = QtWidgets.QPushButton("Rip From Disc")
+            other.setToolTip("Rip title from the disc and keep the backup")
+            question = (
+                "or would you like to rip the title from the disc "
+                "(Rip From Disc)?"
+            )
+        else:
+            other = QtWidgets.QPushButton("Create New Backup")
+            other.setToolTip("Remove old existing backup and create new one")
+            question = (
+                "or would you like to create a fresh backup "
+                "(Create New Backup)?"
+            )
 
         # Add buttons to the button box with specific roles
         self.buttonBox.addButton(
@@ -62,29 +101,103 @@ class BackupExists(QtWidgets.QDialog):
             QtWidgets.QDialogButtonBox.AcceptRole,
         )
         self.buttonBox.addButton(
-            new_backup,
+            other,
             QtWidgets.QDialogButtonBox.RejectRole,
         )
 
-        # Connect signals
+        self._disc_button = other
+
+        # Connect signals; rejected is only from the button, not from closing
         self.buttonBox.accepted.connect(self.accept)
-        self.buttonBox.rejected.connect(self.reject)
+        self.buttonBox.rejected.connect(partial(self.done, self.USE_DISC))
 
         self.layout = QtWidgets.QVBoxLayout()
         message = (
             "It looks like there may already be a backup image at:",
-            os.linesep,
-            output,
-            os.linesep,
+            LINESEP,
+            str(output),
+            LINESEP,
             "Would you like to try to extract titles from it (Use Existing)",
-            "or would you like to create a fresh backup (Create New Backup)?",
+            question,
         )
         message = QtWidgets.QLabel(
-            os.linesep.join(message)
+            LINESEP.join(message)
         )
         self.layout.addWidget(message)
         self.layout.addWidget(self.buttonBox)
         self.setLayout(self.layout)
+
+    def set_disc(self, present: bool) -> None:
+        """Turn the button that needs the disc on or off"""
+
+        self._disc_button.setEnabled(present)
+
+
+class FinishedBackups(QtWidgets.QDialog):
+    """
+    Ask what to do with finished backups when quitting
+
+    The result is one of the values below. Closing the window, or pressing
+    escape, is the same as cancel, so that never costs a backup or a rip.
+
+    """
+
+    CANCEL = QtWidgets.QDialog.Rejected  # Do not quit
+    KEEP = QtWidgets.QDialog.Accepted
+    DELETE = 2
+
+    def __init__(self, backups: list[Path], name: str = NAME):
+        """
+        Arguments:
+            backups (list): Path to each of the finished backups
+
+        Keyword arguments:
+            name (str): Name of the application
+
+        """
+
+        super().__init__()
+
+        self.setWindowTitle(f"{name}: Keep finished backups?")
+
+        keep = QtWidgets.QPushButton("Keep")
+        keep.setToolTip("Quit and keep the backups to use later")
+        delete = QtWidgets.QPushButton("Delete")
+        delete.setToolTip("Quit and delete the backups listed here")
+        cancel = QtWidgets.QPushButton("Cancel")
+        cancel.setToolTip("Do not quit; rips will carry on")
+
+        self.buttonBox = QtWidgets.QDialogButtonBox()
+        self.buttonBox.addButton(keep, QtWidgets.QDialogButtonBox.AcceptRole)
+        self.buttonBox.addButton(
+            delete,
+            QtWidgets.QDialogButtonBox.DestructiveRole,
+        )
+        self.buttonBox.addButton(cancel, QtWidgets.QDialogButtonBox.RejectRole)
+
+        self.buttonBox.accepted.connect(self.accept)
+        self.buttonBox.rejected.connect(self.reject)
+        delete.clicked.connect(lambda *args: self.done(self.DELETE))
+
+        folders = '\n'.join(
+            f"{path.parent} ({get_size(path) / GIGABYTE:.1f} GB)"
+            for path in backups
+        )
+        message = QtWidgets.QLabel(
+            "These backups are finished, but are still being used:\n\n"
+            f"{folders}\n\n"
+            "Would you like to keep them? If so, you can use them the next "
+            "time\nthat you insert the disc (Use Existing)."
+        )
+
+        self.layout = QtWidgets.QVBoxLayout()
+        self.layout.addWidget(message)
+        self.layout.addWidget(self.buttonBox)
+        self.setLayout(self.layout)
+
+        # Do not rely on the order of the buttons, as enter must never delete
+        keep.setDefault(True)
+        keep.setFocus()
 
 
 class MyQDialog(QtWidgets.QDialog):
@@ -192,7 +305,7 @@ class DiscHashFailure(MyQDialog):
 
     """
 
-    def __init__(self, device: str, mnt: str, name: str = NAME):
+    def __init__(self, device: Path, mnt: Path | None, name: str = NAME):
         super().__init__()
 
         self._name = name
@@ -219,7 +332,7 @@ class RipFailure(MyQDialog):
 
     """
 
-    def __init__(self, device: str, fname: str, name: str = NAME):
+    def __init__(self, device: Path, fname: Path, name: str = NAME):
         super().__init__()
 
         self._name = name
@@ -246,7 +359,7 @@ class RipSuccess(MyQDialog):
 
     """
 
-    def __init__(self, device: str, fname: str, name: str = NAME):
+    def __init__(self, device: Path, fname: Path, name: str = NAME):
         super().__init__(
             timeout=30,
             timeout_code=0,
@@ -336,8 +449,8 @@ class SettingsWidget(QtWidgets.QWidget):
         radio_widget.setLayout(radio_layout)
 
         # Set default values
-        self.outdir.setText(SETTINGS.outdir)
-        self.dbdir.setText(SETTINGS.dbdir)
+        self.outdir.setText(str(SETTINGS.outdir))
+        self.dbdir.setText(str(SETTINGS.dbdir))
         self.features.setChecked(True)
         self.everything.setChecked(SETTINGS.everything)
         self.extras.setChecked(SETTINGS.extras)

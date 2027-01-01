@@ -4,14 +4,14 @@ Compute disc hash based on contents
 """
 
 import logging
-import os
 import sys
-import time
 import hashlib
+from pathlib import Path
+from threading import Event
 
 from PyQt5 import QtCore
 
-HOME = os.path.expanduser('~')
+from . import HOMEDIR
 ATTEMPTS = 30
 
 
@@ -19,15 +19,26 @@ class DiscHasher(QtCore.QThread):
 
     FINISHED = QtCore.pyqtSignal(str, bool)
 
-    def __init__(self, root: str | None):
+    def __init__(self, root: Path | None):
         super().__init__()
 
         self.log = logging.getLogger(__name__)
         self.root = root
         self.is_bluray = False
+        self._cancelled = Event()
+
+    def cancel(self) -> None:
+        """Stop trying to read the disc"""
+
+        self._cancelled.set()
 
     def run(self):
-        disc_hash = self.get_hash()
+        disc_hash = None
+        try:
+            disc_hash = self.get_hash()
+        except Exception as err:  # Disc is unreadable or was removed
+            self.log.exception("%s - Failed to hash disc: %s", self.root, err)
+
         if disc_hash is None:
             disc_hash = ''
         self.FINISHED.emit(disc_hash, self.is_bluray)
@@ -38,15 +49,15 @@ class DiscHasher(QtCore.QThread):
             self.log.error("No mount point input!")
             return
 
-        bluray_dir = os.path.join(self.root, 'BDMV', 'STREAM')
-        dvd_dir = os.path.join(self.root, 'VIDEO_TS')
+        bluray_dir = self.root / 'BDMV' / 'STREAM'
+        dvd_dir = self.root / 'VIDEO_TS'
 
-        if os.path.isdir(bluray_dir):
+        if bluray_dir.is_dir():
             self.log.debug('%s - is bluray', self.root)
             self.is_bluray = True
             path = bluray_dir
             ext = '.m2ts'
-        elif os.path.isdir(dvd_dir):
+        elif dvd_dir.is_dir():
             self.log.debug('%s - is dvd', self.root)
             path = dvd_dir
             ext = ''
@@ -55,14 +66,14 @@ class DiscHasher(QtCore.QThread):
             return
 
         paths = [
-            os.path.join(path, item)
-            for item in os.listdir(path)
-            if item.endswith(ext)
+            path
+            for path in path.iterdir()
+            if path.name.endswith(ext)
         ]
 
+        sizes = None
         attempts = ATTEMPTS
-        while attempts > 0:
-            sizes = None
+        while attempts > 0 and not self._cancelled.is_set():
             attempts -= 1
             try:
                 sizes = get_file_sizes(paths)
@@ -73,7 +84,7 @@ class DiscHasher(QtCore.QThread):
                     attempts,
                     err,
                 )
-                time.sleep(2.0)
+                self._cancelled.wait(2.0)
             else:
                 break
 
@@ -99,7 +110,7 @@ class DiscHasher(QtCore.QThread):
             )
 
 
-def get_file_sizes(paths: list[str]) -> list:
+def get_file_sizes(paths: list[Path]) -> list:
     """
     Get size of files
 
@@ -107,11 +118,14 @@ def get_file_sizes(paths: list[str]) -> list:
     so that call can be wrapped in try/except with retries and waits between
     trys
 
+    Paths are sorted as strings because Path sorting ignores case on Windows,
+    which could change the order of the files and, therefore, the hash.
+
     """
 
     output = []
-    for path in sorted(paths):
-        finfo = os.stat(path)
+    for path in sorted(paths, key=str):
+        finfo = path.stat()
         output.append(
             finfo.st_size.to_bytes(8, byteorder=sys.byteorder, signed=True)
         )
@@ -125,7 +139,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
         'src',
-        type=str,
+        type=Path,
         help='Disc source to scan/hash',
     )
 
@@ -137,21 +151,21 @@ if __name__ == "__main__":
 
     parser.add_argument(
         '--outdir',
-        type=str,
-        help='Output file base name',
-        default=HOME,
+        type=Path,
+        help='Output directory',
+        default=HOMEDIR,
     )
 
     args = parser.parse_args()
 
     base = f"{args.out}_{sys.platform}"
-    hash_file = os.path.join(args.outdir, f"{base}.txt")
-    pick_file = os.path.join(args.outdir, f"{base}.pik")
+    hash_file = args.outdir / f"{base}.txt"
+    pick_file = args.outdir / f"{base}.pik"
 
     inst = DiscHasher(args.src)
-    hash_str = inst.get_hash(args.src)
+    hash_str = inst.get_hash()
     print(hash_str)
-    with open(hash_file, mode='w') as oid:
+    with hash_file.open(mode='w') as oid:
         oid.write(hash_str)
     # with open(pick_file, mode='wb') as oid:
     #     pickle.dump(info, oid)

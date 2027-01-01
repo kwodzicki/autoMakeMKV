@@ -9,7 +9,7 @@ program suite.
 
 """
 
-import os
+from pathlib import Path
 
 from .utils import replace_chars
 
@@ -26,14 +26,14 @@ EXTRA_LOOKUP = {
 
 
 def movie(
-    outdir: str,
+    outdir: Path,
     info: dict,
     ext: str,
     everything: bool,
     extras: bool,
     movie_lib_name: str | None = None,
     **kwargs,
-) -> tuple:
+) -> Path | None:
     """
     Plex format for Movie file name
 
@@ -41,7 +41,7 @@ def movie(
     given inforamtion about the title.
 
     Arguments:
-        outdir (str) : Output directoy to place ripped
+        outdir (Path) : Output directoy to place ripped
             file in.
         info (dict) : Information about all titles that
             should be ripped.
@@ -50,8 +50,8 @@ def movie(
             for movie 'extras'
 
     Returns:
-        tuple : Yields a tuple of track ID to rip and the
-            path to save the ripped file to
+        Path | None : Full path of the output file, or None if the title
+            should not be ripped
 
     """
 
@@ -71,10 +71,7 @@ def movie(
                 EXTRA_LOOKUP[info['extra']],
                 "{extraTitle}{ext}".format(ext=ext, **info),
             )
-            return os.path.join(
-                outdir,
-                *replace_chars(*fpath),
-            )
+            return outdir.joinpath(*replace_chars(*fpath))
 
         extraTitle = 'edition-{extraTitle}'.format(**info)
         base = f"{base} {{{extraTitle}}}"
@@ -82,21 +79,18 @@ def movie(
         return None
 
     fpath += (f"{base}{ext}",)
-    return os.path.join(
-        outdir,
-        *replace_chars(*fpath),
-    )
+    return outdir.joinpath(*replace_chars(*fpath))
 
 
 def series(
-    outdir: str,
+    outdir: Path,
     info: dict,
     ext: str,
     everything: bool,
     extras: bool,
     series_lib_name: str | None = None,
     **kwargs,
-) -> tuple:
+) -> Path | None:
     """
     Plex format for Series file name
 
@@ -104,7 +98,7 @@ def series(
     given inforamtion about the title.
 
     Arguments:
-        outdir (str) : Output directoy to place ripped
+        outdir (Path) : Output directoy to place ripped
             file in.
         info (dict) : Information about all titles that
             should be ripped.
@@ -113,8 +107,8 @@ def series(
             for movie 'extras'
 
     Returns:
-        tuple : Yields a tuple of track ID to rip and the
-            path to save the ripped file to
+        Path | None : Full path of the output file, or None if the title
+            should not be ripped
 
     """
 
@@ -123,11 +117,6 @@ def series(
         series_lib_name,
         '{title} ({year}) {{tvdb-{tvdb}}}'.format(**info)
     )
-
-    info = info.copy()
-    for key in ('season', 'episode'):
-        if info.get(key, '') != '':
-            info[key] = int(info[key])
 
     # If a season number is defined, then add "long" season name directory
     # to the fpath
@@ -147,32 +136,29 @@ def series(
                 EXTRA_LOOKUP[info['extra']],
                 "{episodeTitle}{ext}".format(ext=ext, **info),
             )
-            return os.path.join(
-                outdir,
-                *replace_chars(*fpath),
-             )
+            return outdir.joinpath(*replace_chars(*fpath))
 
         # If here, then episode number was defined and need to append the
         # extra 'type' to the end of the file name
         fpath += (
             "{episodeTitle}-{extra}{ext}".format(ext=ext, **info),
         )
-        return os.path.join(
-            outdir,
-            *replace_chars(*fpath),
-        )
+        return outdir.joinpath(*replace_chars(*fpath))
     elif extras and not everything:
         return None
 
+    # Files with more than one episode use the first and last; e.g., e04-e05
+    episodes = [int(num) for num in info['episode'].split('-')]
+    episode = f"e{min(episodes):02d}"
+    if len(episodes) > 1:
+        episode = f"{episode}-e{max(episodes):02d}"
+
     base = (
         '{title} ({year})',
-        's{season:02d}e{episode:02d}',
+        f"s{int(info['season']):02d}{episode}",
         '{episodeTitle}{ext}',
     )
     fpath += (
         ' - '.join(base).format(ext=ext, **info),
     )
-    return os.path.join(
-        outdir,
-        *replace_chars(*fpath),
-    )
+    return outdir.joinpath(*replace_chars(*fpath))

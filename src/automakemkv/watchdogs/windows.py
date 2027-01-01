@@ -4,6 +4,7 @@ Utilities for ripping titles
 """
 
 import logging
+from pathlib import Path
 
 import win32con
 import win32api
@@ -67,8 +68,7 @@ class Watchdog(BaseWatchdog):
             else:
                 device_type = getattr(dev_broadcast, 'devicetype', None)
                 unitmask = getattr(dev_broadcast, 'unitmask', None)
-                arrival = wparam == win32con.DBT_DEVICEARRIVAL
-                self.process_device_change(device_type, unitmask, arrival)
+                self.process_device_change(device_type, unitmask, wparam)
         return win32gui.CallWindowProc(
             self.old_proc,
             hwnd,
@@ -77,7 +77,7 @@ class Watchdog(BaseWatchdog):
             lparam,
         )
 
-    def process_device_change(self, device_type, unitmask, arrival: bool):
+    def process_device_change(self, device_type, unitmask, event: int):
         if device_type != win32con.DBT_DEVTYP_VOLUME:
             return
 
@@ -86,7 +86,12 @@ class Watchdog(BaseWatchdog):
             if not self._is_cdrom(dev):
                 continue
 
-            if not arrival:
+            if event == win32con.DBT_DEVICEREMOVECOMPLETE:
+                self.log.debug("%s - Drive is ejected", dev)
+                self.HANDLE_EJECT.emit(Path(dev))
+                continue
+
+            if event != win32con.DBT_DEVICEARRIVAL:
                 self.log.debug("%s - Caught non-insert event", dev)
                 continue
 
@@ -96,7 +101,7 @@ class Watchdog(BaseWatchdog):
                 self.log.debug("%s - Is audio disc; ignoring", dev)
                 continue
 
-            self.HANDLE_INSERT.emit(dev)
+            self.HANDLE_INSERT.emit(Path(dev))
 
     def _mask_to_letters(self, mask):
         return [

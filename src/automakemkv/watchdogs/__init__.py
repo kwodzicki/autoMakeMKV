@@ -3,16 +3,7 @@ Utilities for ripping titles
 
 """
 
-import signal
 from threading import Event
 
+# Set when the app is quitting; nothing new can be started or opened after that
 RUNNING = Event()
-
-
-def set_event(*args, **kwargs):
-    print('Caught signal')
-    RUNNING.set()
-
-
-signal.signal(signal.SIGINT, set_event)
-signal.signal(signal.SIGTERM, set_event)

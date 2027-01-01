@@ -1,8 +1,8 @@
 import logging
-import os
 import re
 import gzip
 import json
+from pathlib import Path
 
 MEDIATYPE = {
     '3840x2160': '4K Blu-Ray (UHD)',
@@ -22,19 +22,18 @@ DISCMETAKEYS = [
 ]
 
 
-def add_disc_info_to_titles(db_root):
+def add_disc_info_to_titles(db_root: Path):
     """
     Copy the disc metadata information to
     all tracks that do not have such metadata
 
     """
 
-    for file in os.listdir(db_root):
-        if not file.endswith('.json'):
+    for file in db_root.iterdir():
+        if not file.suffix == '.json':
             continue
-        file = os.path.join(db_root, file)
 
-        with open(file, 'r') as iid:
+        with file.open(mode='r') as iid:
             data = json.load(iid)
 
         for info in data['titles'].values():
@@ -43,11 +42,11 @@ def add_disc_info_to_titles(db_root):
                     continue
                 info[key] = data.get(key, '')
 
-        with open(file, 'w') as oid:
+        with file.open(mode='w') as oid:
             json.dump(data, oid, indent=4)
 
 
-def add_media_type(db_root):
+def add_media_type(db_root: Path):
     """
     Add the media_type attribute to database items
     that do not have it.
@@ -58,19 +57,16 @@ def add_media_type(db_root):
     """
 
     log = logging.getLogger(__name__)
-    for file in os.listdir(db_root):
-        if not file.endswith('.json'):
+    for file in db_root.iterdir():
+        if not file.suffix == '.json':
             continue
-        file = os.path.join(db_root, file)
-        info_file = os.path.join(
-            db_root,
-            os.path.splitext(file)[0]+'.info.gz'
-        )
-        if not os.path.isfile(info_file):
+        info_file = file.with_suffix('.info.gz')
+
+        if not info_file.is_file():
             log.warning('Could NOT find %s, skipping', info_file)
             continue
 
-        with open(file, 'r') as iid:
+        with file.open(mode='r') as iid:
             json_data = json.load(iid)
 
         if 'media_type' in json_data:
@@ -85,11 +81,11 @@ def add_media_type(db_root):
 
         log.info('Updating data in: %s', file)
         json_data['media_type'] = media_type
-        with open(file, 'w') as oid:
+        with file.open(mode='w') as oid:
             json.dump(json_data, oid, indent=4)
 
 
-def get_media_type(file: str):
+def get_media_type(file: Path):
 
     res = get_vid_res(file)
     if len(res) != 1:
@@ -102,7 +98,7 @@ def get_media_type(file: str):
     return media_type
 
 
-def get_vid_res(file: str):
+def get_vid_res(file: Path):
 
     with gzip.open(file) as iid:
         data = iid.read()

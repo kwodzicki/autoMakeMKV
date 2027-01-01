@@ -1,5 +1,5 @@
 import logging
-import os
+from pathlib import Path
 
 from PyQt5 import QtWidgets
 
@@ -46,7 +46,7 @@ class PathSelector(QtWidgets.QWidget):
             self,
             'Select Folder',
         )
-        if path != '' and os.path.isdir(path):
+        if path != '' and Path(path).is_dir():
             self.setText(path)
             self.log.info(path)
 

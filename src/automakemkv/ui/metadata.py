@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 
 from PyQt5 import QtWidgets
 from PyQt5 import QtCore
@@ -24,12 +25,13 @@ IGNORE = 0
 class DiscMetadataEditor(dialogs.MyQDialog):
 
     DEFAULT_TITLE = 'Title'
+    SAVE_TEXT = 'Save && Eject'
 
     def __init__(
         self,
-        dev: str,
+        dev: Path,
         hashid: str,
-        dbdir: str,
+        dbdir: Path,
         *args,
         discInfo: dict | None = None,
         titles: dict | None = None,
@@ -48,6 +50,9 @@ class DiscMetadataEditor(dialogs.MyQDialog):
         self.discLabel = None
         self.info = None
         self.loadDisc = None
+        self.scanning = False
+        self._result = None  # Only set if closed while scanning the disc
+        self._has_disc = True
         self._discInfo = discInfo or dict()
         self._titles = titles or dict()
 
@@ -64,11 +69,13 @@ class DiscMetadataEditor(dialogs.MyQDialog):
         self.titleTree.setColumnWidth(0, 100)
 
         # Initialize basic progress widget
-        self.progress = progress.BasicProgressWidget(dev, pipe='stderr')
+        self.progress = progress.BasicProgressWidget(dev)
 
         self.infoBox = QtWidgets.QTextEdit()
         self.msgs = QtWidgets.QTextEdit()
-        self.save_but = QtWidgets.QPushButton('Save && Eject')
+        self.notice = QtWidgets.QLabel()  # Only shown if disc is not in drive
+        self.notice.hide()
+        self.save_but = QtWidgets.QPushButton(self.SAVE_TEXT)
         self.backup_tag = QtWidgets.QPushButton('Backup Then Tag')
         self.rip_but = QtWidgets.QPushButton('Save && Rip')
 
@@ -98,6 +105,8 @@ class DiscMetadataEditor(dialogs.MyQDialog):
         layout.addWidget(self.titleMetadata, 2, 1, 1, 1)
         layout.addWidget(self.msgs, 3, 0, 1, 2)
         layout.addWidget(self.progress, 4, 0, 1, 2)
+        # Progress is removed after the scan, and notice is not used before
+        layout.addWidget(self.notice, 4, 0, 1, 2)
         layout.addWidget(self.save_but, 5, 0, 1, 2)
         # If disc has NOT been backed up, then add button
         if not backed_up:
@@ -119,14 +128,17 @@ class DiscMetadataEditor(dialogs.MyQDialog):
             )
             self.loadDisc.FAILURE.connect(self.load_failed)
             self.loadDisc.SIGNAL.connect(self.msgs.append)
-            self.loadDisc.finished.connect(self.buildTitleTree)
+            self.loadDisc.PROGRESS_TITLE.connect(
+                self.progress.progress_title,
+            )
+            self.loadDisc.PROGRESS_VALUE.connect(
+                self.progress.progress_value,
+            )
+            self.loadDisc.finished.connect(self.scan_finished)
 
             self.log.info("Loading new disc")
+            self.scanning = True
             self.loadDisc.start()
-            self.loadDisc.started.wait()
-            # Update process to read from in the progress widget
-            # self.progress.new_process(self.loadDisc.proc)
-            self.progress.NEW_PROCESS.emit(self.loadDisc.proc, 'stderr')
         else:
             self.buildTitleTree()
 
@@ -139,12 +151,13 @@ class DiscMetadataEditor(dialogs.MyQDialog):
 
         file_menu = menu_bar.addMenu("File")
 
-        action_save = QtWidgets.QAction("&Save", self)
-        action_save.triggered.connect(self.save)
+        self.action_save = QtWidgets.QAction("&Save", self)
+        self.action_save.triggered.connect(self.save)
+        self.action_save.setEnabled(False)  # Same as the buttons
         action_quit = QtWidgets.QAction("&Cancel", self)
         action_quit.triggered.connect(self.quit)
 
-        file_menu.addAction(action_save)
+        file_menu.addAction(self.action_save)
         file_menu.addSeparator()
         file_menu.addAction(action_quit)
         return menu_bar
@@ -161,16 +174,89 @@ class DiscMetadataEditor(dialogs.MyQDialog):
             return self._titles
         return self.loadDisc.titles
 
-    @QtCore.pyqtSlot(str)
-    def load_failed(self, device: str):
+    @QtCore.pyqtSlot(object)
+    def load_failed(self, device: Path):
+        """Warn that the disc could not be scanned"""
 
-        dialog = dialogs.RipFailed(device)
-        dialog.exec_()
+        if self._result is not None:  # Window is already closed
+            return
+
+        message = QtWidgets.QMessageBox()
+        message.warning(
+            self,
+            'Disc scan failed',
+            f'Failed to get information about the disc in {device}. '
+            'See the log for more information.',
+        )
+
+    @QtCore.pyqtSlot()
+    def scan_finished(self) -> None:
+        """Show titles from the scan, or finish closing the window"""
+
+        self.loadDisc.wait()  # Should be quick
+        self.scanning = False
+        if self._result is None:
+            self.buildTitleTree()
+        else:
+            self.done(self._result)
+
+    def done(self, result: int) -> None:
+        """
+        Close the window, stopping the scan of the disc if it is running
+
+        The window is hidden right away, but is not done until the scan stops.
+        This can take some time if the drive is busy, so do not wait for it
+        here as that would freeze all windows.
+
+        Arguments:
+            result (int): What to do with the disc; IGNORE, SAVE, RIP, etc.
+
+        """
+
+        if self.scanning:
+            self._result = result
+            self.hide()
+            self.loadDisc.cancel()
+            return
+
+        super().done(result)
+
+    @property
+    def closing(self) -> bool:
+        """If window is closed, but is waiting for the scan to stop"""
+
+        return self._result is not None
+
+    def set_disc(self, present: bool) -> None:
+        """
+        Turn everything that needs the disc on or off
+
+        Tags can always be saved, but only a disc in the drive is ejected.
+
+        """
+
+        self._has_disc = present
+        self.rip_but.setEnabled(present)
+        self.backup_tag.setEnabled(present)
+        self.save_but.setText(self.SAVE_TEXT if present else 'Save')
+        self.notice.setText(
+            'The disc is not in the drive. Put it back in to rip or back it '
+            'up, or save the tags for later.'
+        )
+        self.notice.setVisible(not present)
+
+    def disc_replaced(self) -> None:
+        """Show that a different disc is in the drive"""
+
+        self.notice.setText(
+            'There is a different disc in the drive, so the tags for this '
+            'disc can only be saved.'
+        )
 
     def quit(self, *args, **kwargs):
-        if self.loadDisc:
-            self.loadDisc.quit()
-        self.accept()
+        """Close the window without saving, as if closed using the X"""
+
+        self.reject()
 
     def setWindowTitle(self):
 
@@ -222,6 +308,10 @@ class DiscMetadataEditor(dialogs.MyQDialog):
                 'Are you sure the information is correct?',
                 message.Yes | message.No
         )
+        rip = kwargs.get('rip', False)
+        if rip and not self._has_disc:  # Was removed before answering
+            return
+
         if res == message.Yes:
             utils.save_metadata(
                 info,
@@ -230,7 +320,7 @@ class DiscMetadataEditor(dialogs.MyQDialog):
                 replace=True,
             )
             self.info = info
-            self.done(RIP if kwargs.get('rip', False) else SAVE)
+            self.done(RIP if rip else SAVE)
 
     def backup_then_tag(self, *args, **kwargs):
         """
@@ -265,6 +355,9 @@ class DiscMetadataEditor(dialogs.MyQDialog):
                 'metadata is entered; no need to re-backup the disc.',
                 message.Yes | message.No
         )
+        if not self._has_disc:  # Was removed before answering
+            return
+
         if res == message.Yes:
             utils.save_metadata(
                 info,
@@ -360,7 +453,6 @@ class DiscMetadataEditor(dialogs.MyQDialog):
         # Remove the progress widget from the window if exists
         if self.progress is not None:
             self.layout().removeWidget(self.progress)
-            self.progress.wait()
             self.progress.deleteLater()
             self.progress = None
 
@@ -377,7 +469,10 @@ class DiscMetadataEditor(dialogs.MyQDialog):
             )
 
         if info is not None:
-            self.hashid = info.get('hashID', self.hashid)
+            self.hashid = info.get(
+                'hashID',
+                info.get('thediscdb', self.hashid),
+            )
             self.discMetadata.setInfo(info)
             infoTitles = info['titles']
 
@@ -425,6 +520,7 @@ class DiscMetadataEditor(dialogs.MyQDialog):
         # Run given method one object in QTreeWidget is clicked
         self.titleTree.currentItemChanged.connect(self.selectTitle)
         # Enable buttons after the tree is populated
+        self.action_save.setEnabled(True)
         self.save_but.setEnabled(True)
         self.backup_tag.setEnabled(True)
         self.rip_but.setEnabled(True)
@@ -485,7 +581,7 @@ class ExistingDiscOptions(dialogs.MyQDialog):
 
     def __init__(
         self,
-        dev: str,
+        dev: Path,
         info: dict,
         convention: str,
         extras: bool,
@@ -516,6 +612,15 @@ class ExistingDiscOptions(dialogs.MyQDialog):
             QtWidgets.QDialogButtonBox.HelpRole,
         )
         self.button_box.clicked.connect(self.action)
+        self._disc_buttons = [
+            button
+            for button in self.button_box.buttons()
+            if button != self.button_box.button(
+                QtWidgets.QDialogButtonBox.Ignore,
+            )
+        ]
+        # Text and if timer was running; only set while disc is not in drive
+        self._paused = None
 
         message = (
             "The inserted disc has been found in the database.\n"
@@ -574,6 +679,25 @@ class ExistingDiscOptions(dialogs.MyQDialog):
     @property
     def checked(self) -> list[bool]:
         return self.model.checked
+
+    def set_disc(self, present: bool) -> None:
+        """Turn the timer and the buttons that need the disc on or off"""
+
+        for button in self._disc_buttons:
+            button.setEnabled(present)
+
+        if not present:
+            self._paused = self.timeout_label.text(), self._timer.isActive()
+            self.stop_timer()
+            self.timeout_label.setText(
+                "The disc is not in the drive. Put it back in to continue."
+            )
+            return
+
+        text, active = self._paused
+        self.timeout_label.setText(text)
+        if active:  # Do not start again if user clicked wait
+            self.start_timer()
 
     def action(self, button):
         """

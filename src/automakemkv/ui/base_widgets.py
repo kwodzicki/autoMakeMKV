@@ -51,6 +51,8 @@ class BaseMetadata(QtWidgets.QWidget):
         self.tmdb = QtWidgets.QLineEdit()
         self.tvdb = QtWidgets.QLineEdit()
         self.imdb = QtWidgets.QLineEdit()
+        self.tmdb_order = QtWidgets.QLineEdit()
+        self.tvdb_order = QtWidgets.QLineEdit()
 
         self.type = QtWidgets.QComboBox()
         self.type.addItems(CONTENTTYPES)
@@ -60,6 +62,8 @@ class BaseMetadata(QtWidgets.QWidget):
         self.tmdb.setPlaceholderText('TheMovieDb ID')
         self.tvdb.setPlaceholderText('TheTVDb ID')
         self.imdb.setPlaceholderText('IMDb ID')
+        self.tmdb_order.setPlaceholderText("TMDb episode order")
+        self.tvdb_order.setPlaceholderText("TVDb episode order")
 
         layout.addWidget(self.title, 0, 0)
         layout.addWidget(self.year, 1, 0)
@@ -74,10 +78,15 @@ class BaseMetadata(QtWidgets.QWidget):
         layout.addWidget(video_type, 2, 0)
 
         layout.addWidget(self.tmdb, 0, 1)
+        layout.addWidget(self.tmdb_order, 0, 2)
         layout.addWidget(self.tvdb, 1, 1)
+        layout.addWidget(self.tvdb_order, 1, 2)
         layout.addWidget(self.imdb, 2, 1)
-
         self.setLayout(layout)
+
+        self.type.currentIndexChanged.connect(
+            self.on_type_change,
+        )
 
     def connect_parent(self, parent):
         """
@@ -136,7 +145,9 @@ class BaseMetadata(QtWidgets.QWidget):
             'title': self.title.text(),
             'year': self.year.text(),
             'tmdb': self.tmdb.text(),
+            'tmdb_order': self.tmdb_order.text(),
             'tvdb': self.tvdb.text(),
+            'tvdb_order': self.tvdb_order.text(),
             'imdb': self.imdb.text(),
             'isMovie': self.isMovie(),
             'isSeries': self.isSeries(),
@@ -154,8 +165,14 @@ class BaseMetadata(QtWidgets.QWidget):
         self.tmdb.setText(
             info.get('tmdb', '')
         )
+        self.tmdb_order.setText(
+            info.get('tmdb_order', '')
+        )
         self.tvdb.setText(
             info.get('tvdb', '')
+        )
+        self.tvdb_order.setText(
+            info.get('tvdb_order', '')
         )
         self.imdb.setText(
             info.get('imdb',  '')
@@ -165,6 +182,9 @@ class BaseMetadata(QtWidgets.QWidget):
             self.type.setCurrentText('Movie')
         elif info.get('isSeries', False):
             self.type.setCurrentText('Series')
+
+    def on_type_change(self, index):
+        pass
 
 
 class DiscMetadata(BaseMetadata):
@@ -185,7 +205,10 @@ class DiscMetadata(BaseMetadata):
         self.log = logging.getLogger(__name__)
 
         layout = self.layout()
+        self.order = QtWidgets.QLineEdit()
         self.upc = QtWidgets.QLineEdit()
+
+        self.order.setPlaceholderText('Set episode ordering')
         self.upc.setPlaceholderText('Universal Product Code')
 
         # Build wiget for the type of media (DVD/BluRay/etc.)
@@ -198,6 +221,7 @@ class DiscMetadata(BaseMetadata):
         media_type = QtWidgets.QWidget()
         media_type.setLayout(_layout)
 
+        layout.addWidget(media_type, 2, 1)
         layout.addWidget(media_type, 3, 0)
         layout.addWidget(self.upc, 3, 1)
 
@@ -229,7 +253,7 @@ class DiscMetadata(BaseMetadata):
 
     def setInfo(self, info):
 
-        self.log.debug('Setting disc metadata fro widget')
+        self.log.debug('Setting disc metadata for widget')
         super().setInfo(info)
         self.upc.setText(
             info.get('upc', '')
@@ -237,6 +261,17 @@ class DiscMetadata(BaseMetadata):
         self.media_type.setCurrentText(
             info.get('media_type', '')
         )
+
+    def on_type_change(self, index):
+        text = CONTENTTYPES[index]
+        if text == 'Movie':
+            hidden = True
+        elif text == 'Series':
+            hidden = False
+        else:
+            return
+        self.tmdb_order.setHidden(hidden)
+        self.tvdb_order.setHidden(hidden)
 
 
 class TitleMetadata(BaseMetadata):
@@ -396,6 +431,8 @@ class TitleMetadata(BaseMetadata):
 
         """
 
+        self.tmdb_order.setHidden(hidden)
+        self.tvdb_order.setHidden(hidden)
         self.season.setHidden(hidden)
         self.seasonLabel.setHidden(hidden)
         self.episode.setHidden(hidden)
